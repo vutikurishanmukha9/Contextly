@@ -14,8 +14,10 @@ from ...types.models import RepositoryIntelligence, RepositoryKnowledge, Technol
 from datetime import datetime, timezone
 from ...core.memory.engine import MemoryEngine
 from ...core.initializer.engine import InitEngine
-from ...utils.exceptions import ContextlyError
+from ...utils.exceptions import ContextlyError, ValidationError
+from ...utils.paths import resolve_source_file, safe_resolve
 from ...core.diagnostics import DiagnosticsContext
+from .snapshot import AnalysisSnapshot, snapshot_path
 
 class AnalyzerEngine:
     def __init__(
@@ -38,39 +40,26 @@ class AnalyzerEngine:
         """
         from ...utils.walker import RepoWalker
         from ...utils.ignore import IgnoreEngine
-        from ...utils.constants import ALWAYS_SKIP_DIRS, is_security_critical_dir, is_security_critical_file
 
         analyzer_depth = self.config.depth_limits.analyzer
         ignorer = IgnoreEngine(self.root_dir, no_default_excludes=self.no_default_excludes)
 
-        def dir_skip_predicate(path: Path) -> bool:
-            name = path.name.lower()
-            if is_security_critical_dir(name):
-                return True
-            if not self.no_default_excludes and name in ALWAYS_SKIP_DIRS:
-                return True
-            return ignorer.is_ignored(path)
-
-        def file_skip_predicate(path: Path) -> bool:
-            name = path.name.lower()
-            if is_security_critical_file(name):
-                return True
-            if not self.no_default_excludes and name.endswith(".egg-info"):
-                return True
-            return ignorer.is_ignored(path)
-
         walker = RepoWalker(
             self.target_dir,
             max_depth=analyzer_depth,
-            skip_predicate=file_skip_predicate,
-            dir_skip_predicate=dir_skip_predicate
+            skip_predicate=ignorer.is_ignored,
         )
 
-        all_files = [
-            (Path(dirpath).relative_to(self.root_dir) / filename).as_posix()
-            for dirpath, _, filenames in walker.walk()
-            for filename in filenames
-        ]
+        all_files = []
+        for directory, _, filenames in walker.walk():
+            for name in filenames:
+                source = Path(directory) / name
+                try:
+                    resolved = resolve_source_file(source, self.root_dir)
+                except (OSError, ValidationError):
+                    continue
+                if not ignorer.is_ignored(resolved):
+                    all_files.append(source.relative_to(self.root_dir).as_posix())
 
         # Sort for deterministic hashing across OS/filesystem variations
         all_files.sort()
@@ -111,28 +100,41 @@ class AnalyzerEngine:
 
     def _write_outputs(self, repo_knowledge: RepositoryKnowledge, intelligence: RepositoryIntelligence, model: str) -> None:
         """
-        Writes repository.json and PROJECT_CONTEXT.md to disk.
-        Uses atomic_write to prevent partial file corruption.
+        Publishes a coherent analysis snapshot and refreshes the legacy views.
         """
         from ...utils.io import atomic_write
         from ...generators.registry import GeneratorRegistry
+        from portalocker import Lock
+        from portalocker.exceptions import LockException
 
-        contextly_dir = self.root_dir / ".contextly"
+        contextly_dir = safe_resolve(self.root_dir / ".contextly", self.root_dir)
         if not contextly_dir.exists():
             InitEngine(self.root_dir).initialize()
 
-        atomic_write(contextly_dir / "repository.json", repo_knowledge.model_dump_json(indent=2))
-
-        from contextly.generators.registry import GeneratorRegistry
         generator = GeneratorRegistry.get_generator(model, self.root_dir, intelligence)
-            
+        generator.target_dir = self.target_dir
+        generator.knowledge = repo_knowledge
+        if self.no_default_excludes:
+            from ...utils.ignore import IgnoreEngine
+            generator.ignorer = IgnoreEngine(self.root_dir, no_default_excludes=True)
         ctx_content = generator.generate()
-        
+        knowledge_json = repo_knowledge.model_dump_json(indent=2)
+        generation = hashlib.sha256()
+        generation.update(knowledge_json.encode("utf-8"))
+        generation.update(b"\0")
+        generation.update(ctx_content.encode("utf-8"))
+        snapshot = AnalysisSnapshot(
+            knowledge=repo_knowledge, context=ctx_content, generation_id=generation.hexdigest(),
+        )
         output_file = self.root_dir / "PROJECT_CONTEXT.md"
         try:
-            atomic_write(output_file, ctx_content)
-        except Exception as e:
-            raise ContextlyError(f"Failed to write PROJECT_CONTEXT.md: {e}") from e
+            lock_path = safe_resolve(contextly_dir / "analysis.lock", self.root_dir)
+            with Lock(lock_path, mode="a", timeout=10):
+                atomic_write(output_file, ctx_content)
+                atomic_write(contextly_dir / "repository.json", knowledge_json)
+                atomic_write(snapshot_path(self.root_dir), snapshot.model_dump_json())
+        except (OSError, LockException) as error:
+            raise ContextlyError(f"Failed to write PROJECT_CONTEXT.md and its analysis snapshot: {error}") from error
         
     def analyze(self, model: str = "chatgpt") -> RepositoryIntelligence:
         """
@@ -148,9 +150,9 @@ class AnalyzerEngine:
         repository_hash = self._compute_hash(all_files)
         
         # 2.5 Build AST graph and cluster into domains
-        from ...utils.console import console
-        console.print("[dim]Building architecture graph for deep analysis...[/dim]")
-        graph_builder = ImportGraphBuilder(self.root_dir, max_file_size_mb=self.config.packer.max_file_size_mb)
+        graph_builder = ImportGraphBuilder(
+            self.root_dir, max_file_size_mb=self.config.packer.max_file_size_mb, use_cache=True,
+        )
         ast_graph = graph_builder.build(file_paths=all_files)
         
         from contextly.core.graph.cluster import DomainClusterer
@@ -192,7 +194,7 @@ class AnalyzerEngine:
         if epoch:
             try:
                 generated_timestamp = datetime.fromtimestamp(int(epoch), timezone.utc).isoformat()
-            except ValueError:
+            except (ValueError, OverflowError, OSError):
                 DiagnosticsContext().add_warning("AnalyzerEngine", f"Invalid SOURCE_DATE_EPOCH: {epoch}. Falling back to current time.")
                 generated_timestamp = datetime.now(timezone.utc).isoformat()
         else:
@@ -200,6 +202,7 @@ class AnalyzerEngine:
 
         repo_knowledge = RepositoryKnowledge(
             repository_hash=repository_hash,
+            scope=self.target_dir.relative_to(self.root_dir).as_posix(),
             generated_at=generated_timestamp,
             contextly_version=contextly_version,
             technologies=TechnologyKnowledge(
@@ -216,6 +219,4 @@ class AnalyzerEngine:
         # 8. Write output files
         self._write_outputs(repo_knowledge, intelligence, model)
         
-        DiagnosticsContext().report()
-            
         return intelligence

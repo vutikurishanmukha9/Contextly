@@ -26,4 +26,9 @@ def is_skippable(path: Path) -> bool:
     or virtual environment directory that should be ignored by Contextly scanners.
     """
     name = path.name.lower()
-    return name in ALWAYS_SKIP_DIRS or name.endswith(".egg-info")
+    return (
+        name in ALWAYS_SKIP_DIRS
+        or is_security_critical_dir(name)
+        or is_security_critical_file(name)
+        or name.endswith(".egg-info")
+    )

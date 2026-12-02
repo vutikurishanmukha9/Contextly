@@ -105,12 +105,18 @@ class RelationshipType(str, Enum):
     DEPENDS_ON = "DEPENDS_ON"
     RETURNS = "RETURNS"
 
+class SourceLocation(BaseModel):
+    path: str
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+
 class Relationship(BaseModel):
     source_id: str
     target_id: str
     type: RelationshipType
     confidence: float = 1.0
     resolution_method: str = "imported_symbol"
+    location: Optional[SourceLocation] = None
 
 class KnowledgeGraph(BaseModel):
     nodes: List[KnowledgeNode] = Field(default_factory=list)
@@ -139,6 +145,7 @@ class ArchitectureKnowledge(BaseModel):
 
 class RepositoryKnowledge(BaseModel):
     repository_hash: str
+    scope: str = "."
     generated_at: str
     contextly_version: str
     technologies: TechnologyKnowledge

@@ -1,15 +1,21 @@
+import hashlib
 import os
+import sqlite3
 from pathlib import Path
 from typing import List, Optional
 import concurrent.futures
+from contextlib import nullcontext
 
 from ...types.models import KnowledgeGraph
 from ...utils.walker import RepoWalker
 from .assembler import GraphAssembler
+from .index import ParseIndex
 from .parsers.base import ParsedFileDTO
 from .parsers.registry import ParserRegistry
-from ...utils.constants import is_skippable
-from ...utils.console import console
+from ...utils.console import error_console
+from ...utils.exceptions import ValidationError
+from ...utils.ignore import IgnoreEngine
+from ...utils.paths import resolve_source_file, safe_resolve
 
 _WORKER_PARSE_TIMEOUT_SECONDS = 120
 
@@ -22,18 +28,20 @@ def _parse_file(file_path: str, root_dir: str, max_file_size_mb: float = 2.0) ->
     try:
         root_path = Path(root_dir)
         file_path_obj = Path(file_path)
-        abs_path = root_path / file_path_obj
 
         # Guard: enforce a hard ceiling to prevent OOM on generated bundles
         _AST_PARSE_MAX_BYTES = int(max_file_size_mb * 1024 * 1024)
 
         try:
+            abs_path = resolve_source_file(root_path / file_path_obj, root_path)
             with open(abs_path, "rb") as f:
                 file_size = os.fstat(f.fileno()).st_size
                 if file_size > _AST_PARSE_MAX_BYTES:
                     return ParsedFileDTO(file_path=file_path, exports=[], imports=[], error=f"Skipped: file size {file_size} exceeds {_AST_PARSE_MAX_BYTES} byte AST parse limit")
-                raw_bytes = f.read()
-        except OSError:
+                raw_bytes = f.read(_AST_PARSE_MAX_BYTES + 1)
+                if len(raw_bytes) > _AST_PARSE_MAX_BYTES:
+                    return ParsedFileDTO(file_path=file_path, error="Skipped: file grew beyond AST parse limit")
+        except (OSError, ValidationError):
             return None
 
         if b'\x00' in raw_bytes[:1024]:
@@ -83,7 +91,9 @@ def _parse_file(file_path: str, root_dir: str, max_file_size_mb: float = 2.0) ->
         
         parser = ParserRegistry.get_parser(ext)
         if parser:
-            return parser.parse(file_path, content, root_dir)
+            dto = parser.parse(file_path, content, root_dir)
+            dto.content_hash = hashlib.sha256(raw_bytes).hexdigest()
+            return dto
             
         return None
     except Exception as e:
@@ -95,8 +105,21 @@ class ImportGraphBuilder:
     Handles file discovery, thread/process pool management, and graph assembly delegation.
     """
     
-    def __init__(self, root_dir: Path, max_file_size_mb: float = 2.0):
+    def __init__(
+        self,
+        root_dir: Path,
+        max_file_size_mb: float = 2.0,
+        *,
+        target_dir: Optional[Path] = None,
+        no_default_excludes: bool = False,
+        use_cache: bool = False,
+    ):
         self.root_dir = root_dir
+        self.target_dir = target_dir or root_dir
+        self.no_default_excludes = no_default_excludes
+        self.use_cache = use_cache
+        self.cache_hits = 0
+        self.parse_count = 0
         self.failed_files = {} # file_path -> error_message
         self.max_file_size_mb = max_file_size_mb
         
@@ -109,6 +132,9 @@ class ImportGraphBuilder:
         Builds the entire repository AST graph concurrently.
         """
         self.assembler = GraphAssembler()
+        self.failed_files.clear()
+        self.cache_hits = 0
+        self.parse_count = 0
         target_files = []
 
         if file_paths is not None:
@@ -118,7 +144,10 @@ class ImportGraphBuilder:
                 if ext in self._SUPPORTED_EXTENSIONS:
                     target_files.append(path_obj.as_posix())
         else:
-            walker = RepoWalker(self.root_dir, max_depth=None, skip_predicate=is_skippable)
+            target_dir = safe_resolve(self.target_dir, self.root_dir)
+            root_dir = self.root_dir.resolve()
+            ignorer = IgnoreEngine(root_dir, no_default_excludes=self.no_default_excludes)
+            walker = RepoWalker(target_dir, skip_predicate=ignorer.is_ignored)
 
             # 1. Discover all parseable files
             for dirpath, _, filenames in walker.walk():
@@ -127,19 +156,20 @@ class ImportGraphBuilder:
                     file_path_obj = dir_path_obj / filename
                     ext = file_path_obj.suffix.lower().lstrip(".")
                     if ext in self._SUPPORTED_EXTENSIONS:
-                        full_rel = file_path_obj.relative_to(self.root_dir).as_posix()
+                        full_rel = file_path_obj.relative_to(root_dir).as_posix()
                         target_files.append(full_rel)
 
         # 2. Concurrently parse files into DTOs
         # Using ProcessPoolExecutor to bypass Python's GIL bottlenecks for CPU-heavy AST parsing.
         
         # We process target_files dynamically to avoid OOM in large repos and prevent worker stalls
-        use_pool = True
+        target_files = sorted(set(target_files))
+        if not target_files:
+            return self.assembler.graph
+
         root_str = str(self.root_dir)
         
         import tempfile
-        import json
-        import os
         from ..diagnostics import DiagnosticsContext
         diagnostics = DiagnosticsContext()
         
@@ -149,9 +179,42 @@ class ImportGraphBuilder:
             
         fd, temp_path = tempfile.mkstemp(suffix=".contextly.ast")
         os.close(fd)
-        
+        index = None
         try:
+            if self.use_cache and (self.root_dir / ".contextly" / "config.yaml").is_file():
+                try:
+                    index = ParseIndex(
+                        self.root_dir.resolve(), target_files, int(self.max_file_size_mb * 1024 * 1024),
+                        no_default_excludes=self.no_default_excludes,
+                    )
+                except (OSError, sqlite3.Error, ValidationError) as error:
+                    diagnostics.add_warning("ImportGraphBuilder", f"Parse index unavailable: {error}")
+
             with open(temp_path, "w", encoding="utf-8") as dto_store:
+                keys = {}
+                misses = []
+
+                def write_dto(dto, key=""):
+                    if dto is None:
+                        return
+                    if dto.error:
+                        self.failed_files[dto.file_path] = dto.error
+                        return
+                    self.assembler.add_node(dto)
+                    dto_store.write(dto.model_dump_json() + "\n")
+                    if index is not None and key:
+                        index.remember(dto, key)
+
+                for path in target_files:
+                    dto, key = index.read(path) if index is not None else (None, "")
+                    if dto is None:
+                        misses.append(path)
+                        keys[path] = key
+                    else:
+                        self.cache_hits += 1
+                        write_dto(dto)
+                self.parse_count = len(misses)
+
                 try:
                     import pebble
                     pool_class = pebble.ProcessPool
@@ -159,9 +222,11 @@ class ImportGraphBuilder:
                     pool_class = concurrent.futures.ProcessPoolExecutor
                 
                 try:
-                    with pool_class(max_workers=optimal_workers) as executor:
+                    if not misses:
+                        pool_class = None
+                    with pool_class(max_workers=optimal_workers) if pool_class is not None else nullcontext() as executor:
                         future_to_fp = {}
-                        file_iterator = iter(target_files)
+                        file_iterator = iter(misses)
                         
                         # Pre-fill the queue to keep workers busy
                         for _ in range(optimal_workers * 2):
@@ -189,13 +254,7 @@ class ImportGraphBuilder:
                             for future in done:
                                 fp = future_to_fp.pop(future)
                                 try:
-                                    dto = future.result()
-                                    if dto:
-                                        if dto.error:
-                                            self.failed_files[dto.file_path] = dto.error
-                                        else:
-                                            self.assembler.add_node(dto)
-                                            dto_store.write(dto.model_dump_json() + "\n")
+                                    write_dto(future.result(), keys[fp])
                                 except Exception as e:
                                     self.failed_files[fp] = f"ConcurrencyError: {str(e)}"
                                     
@@ -211,19 +270,20 @@ class ImportGraphBuilder:
                                     pass
                 except Exception as e:
                     diagnostics.add_warning("ImportGraphBuilder", f"ProcessPool fallback to sequential due to: {str(e)}")
+                    self.assembler = GraphAssembler()
+                    self.failed_files.clear()
+                    dto_store.seek(0)
+                    dto_store.truncate()
                     for file_path in target_files:
                         try:
-                            dto = _parse_file(file_path, root_str, self.max_file_size_mb)
-                            if dto and not dto.error:
-                                self.assembler.add_node(dto)
-                                dto_store.write(dto.model_dump_json() + "\n")
-                            elif dto and dto.error:
-                                self.failed_files[dto.file_path] = dto.error
+                            cached, key = index.read(file_path) if index is not None else (None, "")
+                            dto = cached or _parse_file(file_path, root_str, self.max_file_size_mb)
+                            write_dto(dto, key if cached is None else "")
                         except Exception as seq_err:
                             self.failed_files[file_path] = f"SequentialError: {str(seq_err)}"
 
             if self.failed_files:
-                console.print(
+                error_console.print(
                     f"[yellow]Warning:[/yellow] AST parsing was partial. "
                     f"Failed to parse {len(self.failed_files)} files out of {len(target_files)}. "
                     f"The resulting graph will be incomplete."
@@ -239,6 +299,8 @@ class ImportGraphBuilder:
             self.assembler.build_relationships(dto_generator())
             
         finally:
+            if index is not None:
+                index.close()
             try:
                 os.remove(temp_path)
             except OSError:
@@ -248,5 +310,9 @@ class ImportGraphBuilder:
         from .validator import GraphValidator
         validator = GraphValidator()
         self.assembler.graph = validator.validate(self.assembler.graph)
+        self.assembler.graph.nodes.sort(key=lambda node: node.id)
+        self.assembler.graph.relationships.sort(
+            key=lambda edge: (edge.source_id, edge.target_id, edge.type.value)
+        )
         
         return self.assembler.graph

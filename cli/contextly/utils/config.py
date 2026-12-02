@@ -14,11 +14,13 @@ class DepthLimitsConfig(BaseModel):
     discovery: int = Field(4, ge=0)
 
 class PackerConfig(BaseModel):
-    max_file_size_mb: float = 5.0
+    max_file_size_mb: float = Field(5.0, gt=0, allow_inf_nan=False)
 
 class StackConfig(BaseModel):
     frontend: str = ""
     backend: str = ""
+    languages: List[str] = Field(default_factory=list)
+    frameworks: List[str] = Field(default_factory=list)
 
 class AIConfig(BaseModel):
     preferredModel: str = "claude"

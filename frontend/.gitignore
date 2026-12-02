@@ -32,3 +32,8 @@ dist-ssr
 *.sw?
 
 testsprite_tests/
+
+# Keep the shared UI helper while excluding local legacy app files.
+!/src/lib/
+/src/lib/*
+!/src/lib/utils.ts

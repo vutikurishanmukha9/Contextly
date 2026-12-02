@@ -41,6 +41,7 @@ def test_analyze_powerhouse_modes(temp_repo):
 
 
 def test_pack_powerhouse_one_step_fusion(temp_repo, monkeypatch):
+    monkeypatch.delenv("CI", raising=False)
     runner.invoke(app, ["init", "--quick"])
     runner.invoke(app, ["analyze"])
     

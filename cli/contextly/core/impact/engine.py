@@ -1,6 +1,6 @@
 import collections
 from typing import List, Dict, Set, Tuple
-from ...types.models import KnowledgeGraph, KnowledgeNode
+from ...types.models import KnowledgeGraph, KnowledgeNode, NodeType, Relationship
 from ...utils.exceptions import ContextlyError
 
 class ImpactEngine:
@@ -12,8 +12,10 @@ class ImpactEngine:
         
         # Build reverse adjacency list: target_id -> list of source_ids
         self.reverse_adj = collections.defaultdict(list)
+        self.predecessors: Dict[str, Relationship] = {}
+        self.truncated = False
         for edge in graph.relationships:
-            self.reverse_adj[edge.target_id].append(edge.source_id)
+            self.reverse_adj[edge.target_id].append(edge)
 
     def analyze_impact(self, target_path: str) -> Dict[str, Dict[str, List[KnowledgeNode]]]:
         """
@@ -25,24 +27,29 @@ class ImpactEngine:
             "LOW": {...}
         }
         """
+        self.predecessors.clear()
+        self.truncated = False
         # 1. Find all nodes that belong to the target_path
         # target_path might be an exact node ID, or part of a path
         start_nodes = []
-        target_path_posix = target_path.replace('\\', '/').lower()
+        target_path_posix = target_path.replace('\\', '/')
         if target_path_posix.startswith('./'):
             target_path_posix = target_path_posix[2:]
             
+        path_query, _, symbol = target_path_posix.partition("::")
         exact_matches = []
         suffix_matches = []
         for node in self.graph.nodes:
-            if node.path:
-                normalized_node_path = node.path.replace('\\', '/').lower()
-                if normalized_node_path == target_path_posix:
+            if node.path and (not symbol or (node.type != NodeType.FILE and node.name == symbol)):
+                normalized_node_path = node.path.replace('\\', '/')
+                if normalized_node_path == path_query:
                     exact_matches.append(node.id)
-                elif normalized_node_path.endswith('/' + target_path_posix):
+                elif normalized_node_path.endswith('/' + path_query):
                     suffix_matches.append((node.path, node.id))
                 
-        if exact_matches:
+        if target_path in self.node_lookup:
+            start_nodes = [target_path]
+        elif exact_matches:
             start_nodes = exact_matches
         elif suffix_matches:
             distinct_files = {p for p, _ in suffix_matches}
@@ -57,7 +64,7 @@ class ImpactEngine:
         if not start_nodes:
             # Provide a clearer error message since only supported extensions are added to the graph by default
             from ..graph.parsers.registry import ParserRegistry
-            supported = ", ".join(ParserRegistry.supported_extensions())
+            supported = ", ".join(sorted(ParserRegistry.supported_extensions()))
             raise ContextlyError(f"Target file not found in graph: {target_path}. Note: Only source files ({supported}) are currently tracked in the dependency graph.")
             
         # 2. BFS to find reverse dependencies and their depths
@@ -69,6 +76,8 @@ class ImpactEngine:
             queue.append((n_id, 0))
             visited.add(n_id)
             
+        traversal_truncated = False
+        queued_dependents = 0
         while queue:
             current_id, depth = queue.popleft()
             
@@ -79,22 +88,27 @@ class ImpactEngine:
                 else:
                     depths[current_id] = min(depths[current_id], depth)
                     
-            if len(visited) > 2000:
-                # Halt the traversal early if the blast radius exceeds this threshold
-                # to prevent memory exhaustion and CPU saturation on massively connected hub nodes.
-                import sys
-                print("WARNING: Blast radius traversal exceeded 2000 nodes. Halting early as this is a core hub dependency.", file=sys.stderr)
-                break
-                
             if depth >= 5: # Limit blast radius depth to prevent whole-repo explosion
                 continue
                 
-            for source_id in self.reverse_adj[current_id]:
+            for relationship in self.reverse_adj[current_id]:
+                source_id = relationship.source_id
                 if source_id not in visited:
+                    if queued_dependents >= 2000:
+                        traversal_truncated = True
+                        break
                     visited.add(source_id)
+                    self.predecessors[source_id] = relationship
                     queue.append((source_id, depth + 1))
+                    queued_dependents += 1
+
+        self.truncated = traversal_truncated
+        if traversal_truncated:
+            from ...utils.console import error_console
+            error_console.print("Warning: Blast radius truncated to 2,000 dependent nodes.")
                     
         # 3. Categorize by risk
+        target_files = {self.node_lookup[node_id].path for node_id in start_nodes}
         impact = {
             "HIGH": {"files": [], "entities": []},
             "MEDIUM": {"files": [], "entities": []},
@@ -114,7 +128,8 @@ class ImpactEngine:
                 continue
                 
             if node.type.value == "FILE":
-                impact[risk]["files"].append(node)
+                if node.path not in target_files:
+                    impact[risk]["files"].append(node)
             elif node.type.value in ["UNRESOLVED_EXTERNAL"]:
                 continue
             else:
@@ -126,6 +141,15 @@ class ImpactEngine:
             impact[risk]["files"] = list(unique_files.values())
             
         return impact
+
+    def dependency_chain(self, node_id: str) -> List[Relationship]:
+        """Return the shortest observed chain from a dependent to the target."""
+        chain = []
+        while node_id in self.predecessors:
+            relationship = self.predecessors[node_id]
+            chain.append(relationship)
+            node_id = relationship.target_id
+        return chain
 
     def generate_visual_tree(self, target_path: str, impact: Dict[str, Dict[str, List[KnowledgeNode]]]) -> str:
         """Generates a hierarchical visual cascade tree of the blast radius."""

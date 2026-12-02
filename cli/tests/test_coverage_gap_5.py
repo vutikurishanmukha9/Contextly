@@ -3,6 +3,7 @@ import os
 from unittest.mock import patch, MagicMock
 from pathlib import Path
 from contextly.core.graph.builder import _parse_file, ImportGraphBuilder
+from contextly.core.graph.parsers.base import ParsedFileDTO
 
 def test_builder_parse_file_utf16_bom(tmp_path):
     import codecs
@@ -25,11 +26,12 @@ def test_builder_parse_file_utf16_bom(tmp_path):
     with patch("charset_normalizer.from_bytes", return_value=MockNormalizer()):
         with patch("contextly.core.graph.parsers.registry.ParserRegistry.get_parser") as mock_get_parser:
             mock_parser = MagicMock()
-            mock_parser.parse.return_value = "parsed_utf16"
+            mock_parser.parse.return_value = ParsedFileDTO(file_path="test_utf16.js", exports=[], imports=[])
             mock_get_parser.return_value = mock_parser
             
             res = _parse_file("test_utf16.js", str(tmp_path))
-            assert res == "parsed_utf16"
+            assert res.file_path == "test_utf16.js"
+            assert res.content_hash
 
 def test_builder_parse_file_utf16_no_bom_but_high_ascii(tmp_path):
     file_path = tmp_path / "test_high_ascii.js"
@@ -38,11 +40,12 @@ def test_builder_parse_file_utf16_no_bom_but_high_ascii(tmp_path):
     
     with patch("contextly.core.graph.parsers.registry.ParserRegistry.get_parser") as mock_get_parser:
         mock_parser = MagicMock()
-        mock_parser.parse.return_value = "parsed_high_ascii"
+        mock_parser.parse.return_value = ParsedFileDTO(file_path="test_high_ascii.js", exports=[], imports=[])
         mock_get_parser.return_value = mock_parser
         
         res = _parse_file("test_high_ascii.js", str(tmp_path))
-        assert res == "parsed_high_ascii"
+        assert res.file_path == "test_high_ascii.js"
+        assert res.content_hash
 
 def test_builder_parse_file_charset_normalizer_low_coherence(tmp_path):
     file_path = tmp_path / "test_charset.js"
@@ -80,11 +83,12 @@ def test_builder_parse_file_charset_normalizer_success(tmp_path):
     with patch("charset_normalizer.from_bytes", return_value=MockNormalizer()):
         with patch("contextly.core.graph.parsers.registry.ParserRegistry.get_parser") as mock_get_parser:
             mock_parser = MagicMock()
-            mock_parser.parse.return_value = "parsed_mac_roman"
+            mock_parser.parse.return_value = ParsedFileDTO(file_path="test_charset.js", exports=[], imports=[])
             mock_get_parser.return_value = mock_parser
             
             res = _parse_file("test_charset.js", str(tmp_path))
-            assert res == "parsed_mac_roman"
+            assert res.file_path == "test_charset.js"
+            assert res.content_hash
 
 def test_builder_parse_file_charset_normalizer_no_detection(tmp_path):
     file_path = tmp_path / "test_charset.js"

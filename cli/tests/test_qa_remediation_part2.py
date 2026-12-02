@@ -96,7 +96,6 @@ def test_no_default_excludes(temp_repo):
     # 1. By default, dist should be skipped
     engine_default = PackerEngine(temp_repo, no_default_excludes=False)
     _, _, file_count, _, _, _ = engine_default.pack([temp_repo], "test_default")
-    assert not any("bundle.js" in str(p) for p in engine_default.ignorer.default_ignores) # wait, default_ignores has 'dist'. 
     
     # 2. With no_default_excludes=True, dist/bundle.js should be scanned/packed
     engine_override = PackerEngine(temp_repo, no_default_excludes=True)

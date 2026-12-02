@@ -214,30 +214,21 @@ def test_typescript_ast_parser_tsconfig(tmp_path):
     assert "lib/utils/helpers" in dto.imports
 
 
-def test_typescript_ast_parser_tsconfig_depth_limit(tmp_path):
+def test_typescript_ast_parser_uses_nearest_tsconfig(tmp_path):
     parser = TypeScriptASTParser()
-    
-    # Root level
-    tsconfig_root = '{"compilerOptions": {"paths": {"@root/*": ["./root/*"]}}}'
-    (tmp_path / "tsconfig.json").write_text(tsconfig_root)
-    
-    # Depth 1: src/
-    (tmp_path / "src").mkdir()
-    tsconfig_depth1 = '{"compilerOptions": {"paths": {"@src/*": ["./src/*"]}}}'
-    (tmp_path / "src" / "tsconfig.json").write_text(tsconfig_depth1)
-    
-    # Depth 2: src/components/
-    (tmp_path / "src" / "components").mkdir()
-    tsconfig_depth2 = '{"compilerOptions": {"paths": {"@nested/*": ["./nested/*"]}}}'
-    (tmp_path / "src" / "components" / "tsconfig.json").write_text(tsconfig_depth2)
-    
-    parser._load_tsconfig(str(tmp_path))
-    aliases = [p[0] for p in parser._tsconfig_paths]
-    
-    assert "@root/" in aliases
-    assert "@src/" in aliases
-    assert "@nested/" not in aliases
-
+    (tmp_path / "tsconfig.json").write_text(
+        '{"compilerOptions": {"paths": {"@/*": ["./root/*"]}}}'
+    )
+    nested = tmp_path / "packages" / "feature" / "src"
+    nested.mkdir(parents=True)
+    (nested.parent / "tsconfig.json").write_text(
+        '{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}'
+    )
+    content = 'import { local } from "@/utils";'
+    nested_result = parser.parse("packages/feature/src/index.ts", content, str(tmp_path))
+    root_result = parser.parse("src/index.ts", content, str(tmp_path))
+    assert nested_result.imports == ["packages/feature/src/utils"]
+    assert root_result.imports == ["root/utils"]
 
 def test_graph_assembler_node_type_segment_classification():
     from contextly.types.models import NodeType

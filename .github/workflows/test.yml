@@ -8,11 +8,15 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.9", "3.10", "3.11", "3.12"]
+        include:
+          - os: windows-latest
+            python-version: "3.12"
     permissions:
       contents: read
     
@@ -24,6 +28,7 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
         cache: 'pip'
+        cache-dependency-path: cli/pyproject.toml
         
     - name: Install dependencies
       run: |
@@ -34,7 +39,7 @@ jobs:
     - name: Run tests with coverage
       run: |
         cd cli
-        pytest tests/ --cov=contextly --cov-fail-under=90
+        pytest tests/ --cov=contextly --cov-fail-under=95
 
   package:
     runs-on: ubuntu-latest
@@ -48,5 +53,7 @@ jobs:
     - name: Build distribution
       run: |
         cd cli
-        python -m pip install --upgrade pip build
+        python -m pip install --upgrade pip build twine
+        cmp LICENSE ../LICENSE
         python -m build
+        python -m twine check --strict dist/*

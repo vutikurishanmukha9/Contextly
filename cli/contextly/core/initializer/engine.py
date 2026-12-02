@@ -1,6 +1,12 @@
 import yaml
 from pathlib import Path
-from ...utils.exceptions import ContextlyError
+from ...scanners.dependencies import DependencyScanner
+from ...scanners.framework import FrameworkScanner
+from ...utils.constants import is_skippable
+from ...utils.exceptions import ContextlyError, ValidationError
+from ...utils.io import atomic_write
+from ...utils.paths import resolve_source_file, safe_resolve
+from ...utils.walker import RepoWalker
 
 class InitEngine:
     def __init__(self, root_dir: Path):
@@ -10,26 +16,33 @@ class InitEngine:
         """Detects languages, frameworks, and directories in the repository."""
         detected = {"languages": [], "frameworks": [], "profiles": {}}
         
-        # Languages & frameworks
-        if (self.root_dir / "pyproject.toml").exists() or (self.root_dir / "requirements.txt").exists():
-            detected["languages"].append("Python")
-        if (self.root_dir / "package.json").exists():
-            detected["languages"].append("TypeScript/JavaScript")
-            try:
-                pkg_text = (self.root_dir / "package.json").read_text(encoding="utf-8")
-                if "react" in pkg_text:
-                    detected["frameworks"].append("React")
-                if "next" in pkg_text:
-                    detected["frameworks"].append("Next.js")
-                if "vite" in pkg_text:
-                    detected["frameworks"].append("Vite")
-            except Exception:
-                pass
-        if (self.root_dir / "Cargo.toml").exists():
-            detected["languages"].append("Rust")
-        if (self.root_dir / "go.mod").exists():
-            detected["languages"].append("Go")
-            
+        manifests = {
+            "pyproject.toml": "Python",
+            "requirements.txt": "Python",
+            "Pipfile": "Python",
+            "package.json": "TypeScript/JavaScript",
+            "Cargo.toml": "Rust",
+            "go.mod": "Go",
+        }
+        manifest_paths = []
+        walker = RepoWalker(self.root_dir, max_depth=4, skip_predicate=is_skippable)
+        for directory, _, names in walker.walk():
+            for name in sorted(manifests.keys() & set(names)):
+                try:
+                    manifest = resolve_source_file(Path(directory) / name, self.root_dir)
+                except (OSError, ValidationError):
+                    continue
+                manifest_paths.append(manifest.relative_to(self.root_dir.resolve()).as_posix())
+                language = manifests[name]
+                if language not in detected["languages"]:
+                    detected["languages"].append(language)
+        detected["languages"].sort()
+        dependencies = DependencyScanner().scan(self.root_dir, sorted(set(manifest_paths)))
+        frameworks = FrameworkScanner().scan(self.root_dir, deps=dependencies)
+        detected["frameworks"] = frameworks.frontend + frameworks.backend
+        if "vite" in dependencies.npm:
+            detected["frameworks"].append("Vite")
+
         # Discover existing directory profiles
         profiles = {}
         candidate_dirs = {
@@ -45,11 +58,6 @@ class InitEngine:
                     profiles[profile_name] = [opt]
                     break
                     
-        if not profiles:
-            profiles = {
-                "frontend": ["src/components", "src/pages"],
-                "backend": ["src/api", "src/models"]
-            }
         detected["profiles"] = profiles
         return detected
 
@@ -69,9 +77,9 @@ class InitEngine:
             return False
             
         try:
-            target_dir.mkdir(parents=True, exist_ok=True)
-            (target_dir / "memory").mkdir(exist_ok=True)
-            (target_dir / "packs").mkdir(exist_ok=True)
+            safe_resolve(target_dir, self.root_dir).mkdir(parents=True, exist_ok=True)
+            for name in ("memory", "packs"):
+                safe_resolve(target_dir / name, self.root_dir).mkdir(exist_ok=True)
             
             detected = self.detect_stack()
             
@@ -103,10 +111,7 @@ class InitEngine:
                 }
             }
             
-            config_path = target_dir / "config.yaml"
-            with open(config_path, "w", encoding="utf-8") as f:
-                yaml.dump(config, f, default_flow_style=False, sort_keys=False)
-                
+
             ignore_path = self.root_dir / ".contextlyignore"
             if not ignore_path.exists():
                 with open(ignore_path, "w", encoding="utf-8") as f:
@@ -141,6 +146,7 @@ out/
 *.tar.gz
 """)
                 
+            atomic_write(config_path, yaml.safe_dump(config, sort_keys=False))
             return True
-        except (OSError, PermissionError) as e:
+        except OSError as e:
             raise ContextlyError(f"Failed to initialize Contextly: {str(e)}")

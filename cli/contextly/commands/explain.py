@@ -1,4 +1,3 @@
-import os
 import typer
 from pathlib import Path
 from rich.console import Console
@@ -7,6 +6,7 @@ from typing import Optional
 
 from contextly.core.explainer.engine import ExplainerEngine
 from contextly.utils.io import save_command_result
+from contextly.utils.console import clipboard_allowed
 import pyperclip
 
 console = Console()
@@ -35,8 +35,7 @@ def explain_cmd(
             out_file = save_command_result("explain", [domain], prompt, root_dir)
             console.print(f"[bold green][OK][/bold green] [bold]Context payload saved to: {out_file}[/bold]")
             
-            is_ci = os.environ.get("CI") and not os.environ.get("PYTEST_CURRENT_TEST")
-            if not no_clipboard and not is_ci:
+            if clipboard_allowed(no_clipboard):
                 try:
                     pyperclip.copy(prompt)
                     console.print("[yellow]Notice: Proprietary source architecture has also been copied to your OS clipboard. Clear it when finished if on a shared/synced device.[/yellow]")

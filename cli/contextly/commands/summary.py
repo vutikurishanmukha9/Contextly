@@ -1,9 +1,8 @@
+import json
 import typer
 from pathlib import Path
-from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
-from rich.columns import Columns
 
 from ..utils.console import console
 from ..utils.fs import find_project_root
@@ -11,61 +10,57 @@ from ..utils.validation import require_contextly_initialized
 from ..utils.exceptions import ValidationError, ContextlyError
 from ..core.graph.builder import ImportGraphBuilder
 from ..core.graph.validator import GraphValidator
-import collections
+from ..core.graph.insights import summarize_imports
+from ..types.models import NodeType
 
 def summary_cmd():
     """Generate a human-readable repository summary"""
     root_dir = find_project_root(Path.cwd())
-    
+    return summarize(root_dir, root_dir)
+
+
+def summarize(
+    root_dir: Path,
+    target_dir: Path,
+    *,
+    as_json: bool = False,
+    top: int = 10,
+    no_default_excludes: bool = False,
+):
     try:
         require_contextly_initialized(root_dir)
     except (ValidationError, ContextlyError) as e:
-        console.print(f"[bold red]Error:[/bold red] {e}")
+        if as_json:
+            typer.echo(json.dumps({"error": str(e)}))
+        else:
+            console.print(f"[bold red]Error:[/bold red] {e}")
         raise typer.Exit(1)
         
     status_ctx = console.status("[dim]Analyzing repository architecture...[/dim]")
-    status_ctx.start()
+    if not as_json:
+        status_ctx.start()
     
     try:
-        builder = ImportGraphBuilder(root_dir)
+        builder = ImportGraphBuilder(
+            root_dir, target_dir=target_dir, no_default_excludes=no_default_excludes, use_cache=True,
+        )
         graph = builder.build()
         validator = GraphValidator()
         graph = validator.validate(graph)
     except (ValidationError, ContextlyError) as e:
-        status_ctx.stop()
-        console.print(f"[bold red]Error:[/bold red] {e}")
+        if as_json:
+            typer.echo(json.dumps({"error": str(e)}))
+        else:
+            console.print(f"[bold red]Error:[/bold red] {e}")
         raise typer.Exit(1)
         
-    status_ctx.stop()
+    finally:
+        if not as_json:
+            status_ctx.stop()
     
-    # 1. Compute in-degree and out-degree
-    in_degree = collections.defaultdict(int)
-    out_degree = collections.defaultdict(int)
-    for edge in graph.relationships:
-        out_degree[edge.source_id] += 1
-        in_degree[edge.target_id] += 1
-        
-    # 2. Identify Entry Points and Core Hubs
-    # Entry points: Nodes that import things, but are rarely imported themselves (in_degree == 0 or out_degree >> in_degree)
-    # Plus common heuristics: main, index, cli, app
-    entry_points = []
-    core_hubs = []
-    
-    file_nodes = [n for n in graph.nodes if n.type.value == "FILE"]
-    for node in file_nodes:
-        # Hubs: High in_degree
-        if in_degree[node.id] > 0:
-            core_hubs.append((node, in_degree[node.id]))
-            
-        # Entry points: 0 in_degree but >0 out_degree, OR matches names
-        path_lower = node.path.lower() if node.path else ""
-        if (in_degree[node.id] == 0 and out_degree[node.id] > 0) or any(name in path_lower for name in ["main", "index", "cli", "app", "server"]):
-            if in_degree[node.id] < 3: # Keep out generic utils that happen to be named "app_utils"
-                entry_points.append(node)
-                
-    core_hubs.sort(key=lambda x: x[1], reverse=True)
-    entry_points = list({n.id: n for n in entry_points}.values()) # deduplicate
-    
+    entry_points, core_hubs = summarize_imports(graph)
+    file_nodes = [node for node in graph.nodes if node.type == NodeType.FILE]
+
     # 3. Identify Domains (Top-level directories in src or root)
     domains = set()
     for node in file_nodes:
@@ -89,13 +84,25 @@ def summary_cmd():
             else:
                 domains.add(parts[0])
             
-    # Print Summary
-    console.print(f"\n[bold green]Repository Summary[/bold green] ({root_dir.name})\n")
-    
     # Stats row
     total_files = len(file_nodes)
     total_funcs = len([n for n in graph.nodes if n.type.value == "FUNCTION"])
     total_classes = len([n for n in graph.nodes if n.type.value == "CLASS"])
+    if as_json:
+        typer.echo(json.dumps({
+            "files": total_files,
+            "classes": total_classes,
+            "functions": total_funcs,
+            "domains": sorted(domains),
+            "entry_points": [node.path for node in entry_points[:top]],
+            "core_hubs": [
+                {"file": node.path, "incoming_imports": degree}
+                for node, degree in core_hubs[:top]
+            ],
+        }, indent=2))
+        return
+
+    console.print(f"\n[bold green]Repository Summary[/bold green] ({target_dir.name})\n")
     
     stats_table = Table(show_header=False, box=None)
     stats_table.add_row("[bold]Total Files:[/bold]", str(total_files))
@@ -112,7 +119,7 @@ def summary_cmd():
         
     # Entry Points
     console.print("\n[bold]Likely Entry Points (Executable / Routes):[/bold]")
-    for e in entry_points[:10]:
+    for e in entry_points[:top]:
         try:
             rel = Path(e.path).relative_to(root_dir)
         except ValueError:
@@ -121,7 +128,7 @@ def summary_cmd():
         
     # Core Hubs
     console.print("\n[bold]Core Hubs (Most Depended-Upon Files):[/bold]")
-    for h, deg in core_hubs[:10]:
+    for h, deg in core_hubs[:top]:
         try:
             rel = Path(h.path).relative_to(root_dir)
         except ValueError:

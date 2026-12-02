@@ -38,12 +38,8 @@ def test_packer_uuid_collision(tmp_path):
     engine = PackerEngine(repo)
     
     original_open = os.open
-    call_count = 0
-    
     def mock_open(path, flags, mode=0o777, *, dir_fd=None):
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
+        if Path(path).name == "collision_test.contextpack.md":
             raise FileExistsError("mock collision")
         return original_open(path, flags, mode, dir_fd=dir_fd)
         

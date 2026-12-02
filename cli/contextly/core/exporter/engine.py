@@ -1,11 +1,15 @@
-import os
-from pathlib import Path
 from datetime import datetime
-import html
+from pathlib import Path
 import uuid
+
 import pyperclip
 
+from ...utils.console import clipboard_allowed
 from ...utils.exceptions import ContextlyError
+from ...utils.io import atomic_write
+from ...utils.paths import resolve_source_file, safe_resolve
+from ...utils.payload import fuse_context
+
 
 class ExporterEngine:
     def __init__(self, root_dir: Path):
@@ -23,93 +27,44 @@ class ExporterEngine:
         project_context_path = self.root_dir / "PROJECT_CONTEXT.md"
         packs_dir = self.root_dir / ".contextly" / "packs"
         pack_path = packs_dir / f"{safe_file_pack_name}.contextpack.md"
-        
-        try:
-            resolved_pack_path = pack_path.resolve(strict=False)
-            resolved_pack_path.relative_to(packs_dir.resolve(strict=False))
-        except (ValueError, RuntimeError):
-            raise ContextlyError("Invalid pack name leading to path traversal.")
-            
-        export_dir = self.root_dir / ".contextly" / "exports"
-        
-        if not project_context_path.exists():
+
+        if not project_context_path.is_file():
             raise ContextlyError(
                 "PROJECT_CONTEXT.md not found in the current directory. "
                 "Please run 'contextly analyze' first."
             )
-            
-        if not pack_path.exists():
+        if not pack_path.is_file():
             raise ContextlyError(
                 f"Context Pack '{pack_name}' not found at {pack_path.relative_to(self.root_dir)}. "
                 "Please run 'contextly pack <dir>' to generate it."
             )
-            
-        export_dir.mkdir(parents=True, exist_ok=True)
-        
+
         try:
-            with open(project_context_path, "r", encoding="utf-8") as f:
-                intelligence_layer = f.read()
-        except (FileNotFoundError, PermissionError) as e:
-            raise ContextlyError(f"Error reading files: {e}")
-            
-        safe_pack_name = html.escape(safe_file_pack_name)
+            intel_input = resolve_source_file(project_context_path, self.root_dir)
+            pack_input = safe_resolve(pack_path, self.root_dir)
+            pack_input.relative_to(safe_resolve(packs_dir, self.root_dir))
+            with open(intel_input, "r", encoding="utf-8") as intel_file:
+                intelligence = intel_file.read()
+            with open(pack_input, "r", encoding="utf-8") as pack_file:
+                payload = fuse_context(intelligence, pack_file.read(), safe_file_pack_name)
+        except (ContextlyError, OSError, ValueError) as error:
+            raise ContextlyError(f"Error reading files: {error}") from error
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        unique_id = uuid.uuid4().hex[:4]
-        export_filename = f"export_{safe_file_pack_name}_{timestamp}_{unique_id}.md"
-        export_path = export_dir / export_filename
-        
-        import re
-        pattern = re.compile(r'</\s*context_pack\s*>', flags=re.IGNORECASE)
-        safe_intelligence_layer = pattern.sub('&lt;/context_pack&gt;', intelligence_layer)
-        
+        unique_id = uuid.uuid4().hex[:8]
         try:
-            with open(export_path, "w", encoding="utf-8") as out_f:
-                out_f.write(safe_intelligence_layer)
-                out_f.write(f'\n\n<context_pack name="{safe_pack_name}">\n')
-                
-                try:
-                    in_f = open(pack_path, "r", encoding="utf-8")
-                except (FileNotFoundError, PermissionError) as e:
-                    raise ContextlyError(f"Error reading files: {e}")
-                
-                with in_f:
-                    overlap = ""
-                    while True:
-                        chunk = in_f.read(8 * 1024 * 1024)
-                        if not chunk:
-                            if overlap:
-                                out_f.write(pattern.sub('&lt;/context_pack&gt;', overlap))
-                            break
-                        
-                        buffer = overlap + chunk
-                        if len(buffer) > 128:
-                            safe_part = buffer[:-128]
-                            overlap = buffer[-128:]
-                        else:
-                            safe_part = ""
-                            overlap = buffer
-                            
-                        out_f.write(pattern.sub('&lt;/context_pack&gt;', safe_part))
-                        
-                out_f.write('\n</context_pack>\n')
-        except ContextlyError:
-            raise
-        except Exception as e:
-            raise ContextlyError(f"Error writing export file: {e}")
-            
+            export_dir = safe_resolve(self.root_dir / ".contextly" / "exports", self.root_dir)
+            export_path = export_dir / f"export_{safe_file_pack_name}_{timestamp}_{unique_id}.md"
+            atomic_write(export_path, payload)
+        except (ContextlyError, OSError, ValueError) as error:
+            raise ContextlyError(f"Error writing export file: {error}") from error
+
         clipboard_success = False
-        is_ci = os.environ.get("CI") and not os.environ.get("PYTEST_CURRENT_TEST")
-        if copy_to_clipboard and not is_ci:
+        if clipboard_allowed(not copy_to_clipboard):
             try:
                 if export_path.stat().st_size <= 4 * 1024 * 1024:
-                    with open(export_path, "r", encoding="utf-8") as f:
-                        pyperclip.copy(f.read())
+                    pyperclip.copy(payload)
                     clipboard_success = True
-                else:
-                    from ...core.diagnostics import DiagnosticsContext
-                    DiagnosticsContext().add_warning("ExporterEngine", "Export exceeds 4MB clipboard limit, skipping clipboard copy.")
             except Exception:
-                clipboard_success = False
-            
+                pass
         return export_path, clipboard_success

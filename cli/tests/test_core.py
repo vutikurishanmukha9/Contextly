@@ -66,12 +66,8 @@ def test_ignore_outside_root(tmp_path):
 
 def test_ignore_dir_append_slash(tmp_path):
     """Covers ignore.py lines 68-69: append / to dir paths."""
-    engine = IgnoreEngine(tmp_path)
+    (tmp_path / ".gitignore").write_text("test_dir/\n")
     d = tmp_path / "test_dir"
     d.mkdir()
-    # It should correctly identify it as a dir and match if there's a rule
-    engine.default_ignores.append("test_dir/")
-    engine.spec = engine._build_spec()
-    assert engine.is_ignored(d) == True
-
-
+    engine = IgnoreEngine(tmp_path)
+    assert engine.is_ignored(d)

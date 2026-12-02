@@ -18,10 +18,14 @@ def analyze_cmd(
     output_format: str = typer.Option("text", "--format", help="Output format ('text' or 'json')"),
     summary: bool = typer.Option(False, "--summary", "-s", help="Display entry points, core hubs, and domain topology"),
     stats: bool = typer.Option(False, "--stats", "--health", help="Display enterprise repository health score and maintainability metrics"),
-    inspect: bool = typer.Option(False, "--inspect", "--deep", help="Inspect top largest files (token hogs) and complexity outliers"),
-    top: int = typer.Option(5, "--top", help="Number of hotspots or hubs to show")
+    inspect: bool = typer.Option(False, "--inspect", "--deep", help="Inspect repository file sizes"),
+    top: int = typer.Option(5, "--top", min=1, help="Number of hotspots or hubs to show")
 ):
     """Analyze a repository and print intelligence summary or deep architecture metrics"""
+    if output_format not in {"text", "json"}:
+        raise typer.BadParameter("Use text or json.", param_hint="--format")
+    if sum((summary, stats, inspect)) > 1:
+        raise typer.BadParameter("Choose one of --summary, --stats, or --inspect.")
     root_dir = find_project_root(Path.cwd())
     
     try:
@@ -35,22 +39,28 @@ def analyze_cmd(
             raise ValidationError(f"Target is not a valid directory: {target}")
     except ValidationError as e:
         if output_format == "json":
-            console.print(json.dumps({"error": str(e)}, indent=2))
+            typer.echo(json.dumps({"error": str(e)}, indent=2))
         else:
             console.print(f"\n[bold red]Error:[/bold red] {e}")
         raise typer.Exit(1)
 
     if summary:
-        from .summary import summary_cmd
-        return summary_cmd()
+        from .summary import summarize
+        return summarize(
+            root_dir, target_path, as_json=(output_format == "json"), top=top,
+            no_default_excludes=no_default_excludes,
+        )
 
     if stats:
-        from .stats import stats_cmd
-        return stats_cmd(path=str(root_dir), as_json=(output_format == "json"), top=top)
+        from .stats import report_stats
+        return report_stats(
+            root_dir, target_path, as_json=(output_format == "json"), top=top,
+            no_default_excludes=no_default_excludes,
+        )
 
     if inspect:
         from .inspect import inspect_cmd
-        return inspect_cmd(no_default_excludes=no_default_excludes, output_format=output_format)
+        return inspect_cmd(no_default_excludes=no_default_excludes, output_format=output_format, target=target_path, top=top)
         
     try:
         engine = AnalyzerEngine(
@@ -59,6 +69,8 @@ def analyze_cmd(
             no_default_excludes=no_default_excludes,
         )
         
+        if output_format == "text":
+            console.print("[dim]Building architecture graph for deep analysis...[/dim]")
         intelligence = engine.analyze(model)
         
     except ScannerError as e:
@@ -103,7 +115,7 @@ def analyze_cmd(
         console.print()
         console.print(f"[dim]Generated advanced PROJECT_CONTEXT.md ({model.lower()} format) in current directory.[/dim]")
     else:
-        console.print(json.dumps({
+        typer.echo(json.dumps({
             "language": intelligence.language.primary,
             "frameworks": {
                 "frontend": intelligence.frameworks.frontend,

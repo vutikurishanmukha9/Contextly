@@ -31,6 +31,8 @@ class ParserRegistry:
         cls.register('tsx', TypeScriptASTParser)
         cls.register('js', TypeScriptASTParser)
         cls.register('jsx', TypeScriptASTParser)
+        for extension in ('mts', 'cts', 'mjs', 'cjs'):
+            cls.register(extension, TypeScriptASTParser)
 
     @classmethod
     def get_parser(cls, extension: str) -> Optional[BaseParser]:

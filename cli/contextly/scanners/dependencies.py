@@ -5,7 +5,8 @@ from pathlib import Path
 from typing import Optional, List
 from .base import BaseScanner, ScannerError
 from ..types.models import DependencyScanResult
-from ..utils.console import console
+from ..utils.console import error_console
+from ..utils.paths import resolve_source_file
 
 # PEP 508-compliant patterns to skip non-package lines
 _URL_PREFIXES = ("git+", "http://", "https://", "svn+", "hg+")
@@ -132,10 +133,11 @@ class DependencyScanner(BaseScanner):
 
     def _parse_package_json(self, filepath: Path, root_dir: Path, npm_set: set[str], strict: bool = False):
         try:
+            filepath = resolve_source_file(filepath, root_dir)
             if filepath.stat().st_size > MAX_MANIFEST_SIZE:
                 if strict:
                     raise ScannerError(f"File {filepath.name} exceeds {MAX_MANIFEST_SIZE} bytes")
-                console.print(f"[yellow]Warning:[/yellow] Skipping {filepath.name}: File exceeds size limit.")
+                error_console.print(f"[yellow]Warning:[/yellow] Skipping {filepath.name}: File exceeds size limit.")
                 return
                 
             with open(filepath, 'r', encoding="utf-8") as f:
@@ -150,7 +152,7 @@ class DependencyScanner(BaseScanner):
                 rel = filepath.relative_to(root_dir)
             except ValueError:
                 rel = filepath
-            console.print(f"[yellow]Warning:[/yellow] Could not access {rel}: {str(e)}")
+            error_console.print(f"[yellow]Warning:[/yellow] Could not access {rel}: {str(e)}")
             if strict:
                 raise ScannerError(f"Could not access {rel}: {str(e)}") from e
         except Exception as e:
@@ -161,25 +163,21 @@ class DependencyScanner(BaseScanner):
             if strict:
                 raise ScannerError(f"Failed to parse package.json {rel}: {str(e)}") from e
             else:
-                console.print(f"[yellow]Warning:[/yellow] Failed to parse package.json {rel}: {str(e)}")
+                error_console.print(f"[yellow]Warning:[/yellow] Failed to parse package.json {rel}: {str(e)}")
 
     def _parse_requirements_txt(self, filepath: Path, root_dir: Path, python_set: set[str], strict: bool = False, _visited: Optional[set[Path]] = None):
         if _visited is None:
             _visited = set()
             
         try:
-            resolved_path = filepath.resolve(strict=False)
-            if resolved_path in _visited:
+            filepath = resolve_source_file(filepath, root_dir)
+            if filepath in _visited:
                 return
-            _visited.add(resolved_path)
-        except Exception:
-            pass
-            
-        try:
+            _visited.add(filepath)
             if filepath.stat().st_size > MAX_MANIFEST_SIZE:
                 if strict:
                     raise ScannerError(f"File {filepath.name} exceeds {MAX_MANIFEST_SIZE} bytes")
-                console.print(f"[yellow]Warning:[/yellow] Skipping {filepath.name}: File exceeds size limit.")
+                error_console.print(f"[yellow]Warning:[/yellow] Skipping {filepath.name}: File exceeds size limit.")
                 return
                 
             with open(filepath, 'r', encoding="utf-8") as f:
@@ -202,21 +200,22 @@ class DependencyScanner(BaseScanner):
                     if dep:
                         python_set.add(dep)
         except (FileNotFoundError, PermissionError, UnicodeDecodeError) as e:
-            console.print(f"[yellow]Warning:[/yellow] Could not access requirements.txt at {filepath.name}: {str(e)}")
+            error_console.print(f"[yellow]Warning:[/yellow] Could not access requirements.txt at {filepath.name}: {str(e)}")
             if strict:
                 raise ScannerError(f"Could not access requirements.txt: {str(e)}") from e
         except Exception as e:
             if strict:
                 raise ScannerError(f"Failed to parse requirements.txt: {str(e)}") from e
             else:
-                console.print(f"[yellow]Warning:[/yellow] Failed to parse requirements.txt at {filepath.name}: {str(e)}")
+                error_console.print(f"[yellow]Warning:[/yellow] Failed to parse requirements.txt at {filepath.name}: {str(e)}")
 
     def _parse_pyproject_toml(self, filepath: Path, root_dir: Path, python_set: set[str], strict: bool = False):
         try:
+            filepath = resolve_source_file(filepath, root_dir)
             if filepath.stat().st_size > MAX_MANIFEST_SIZE:
                 if strict:
                     raise ScannerError(f"File {filepath.name} exceeds {MAX_MANIFEST_SIZE} bytes")
-                console.print(f"[yellow]Warning:[/yellow] Skipping {filepath.name}: File exceeds size limit.")
+                error_console.print(f"[yellow]Warning:[/yellow] Skipping {filepath.name}: File exceeds size limit.")
                 return
                 
             with open(filepath, 'rb') as f:
@@ -259,21 +258,22 @@ class DependencyScanner(BaseScanner):
         except ScannerError:
             raise
         except (FileNotFoundError, PermissionError) as e:
-            console.print(f"[yellow]Warning:[/yellow] Could not access pyproject.toml: {str(e)}")
+            error_console.print(f"[yellow]Warning:[/yellow] Could not access pyproject.toml: {str(e)}")
             if strict:
                 raise ScannerError(f"Could not access pyproject.toml: {str(e)}") from e
         except Exception as e:
             if strict:
                 raise ScannerError(f"Failed to parse pyproject.toml: {str(e)}") from e
             else:
-                console.print(f"[yellow]Warning:[/yellow] Failed to parse pyproject.toml: {str(e)}")
+                error_console.print(f"[yellow]Warning:[/yellow] Failed to parse pyproject.toml: {str(e)}")
 
     def _parse_pipfile(self, filepath: Path, root_dir: Path, python_set: set[str], strict: bool = False):
         try:
+            filepath = resolve_source_file(filepath, root_dir)
             if filepath.stat().st_size > MAX_MANIFEST_SIZE:
                 if strict:
                     raise ScannerError(f"File {filepath.name} exceeds {MAX_MANIFEST_SIZE} bytes")
-                console.print(f"[yellow]Warning:[/yellow] Skipping {filepath.name}: File exceeds size limit.")
+                error_console.print(f"[yellow]Warning:[/yellow] Skipping {filepath.name}: File exceeds size limit.")
                 return
                 
             with open(filepath, 'r', encoding="utf-8") as f:
@@ -292,11 +292,11 @@ class DependencyScanner(BaseScanner):
                         if dep and not dep.startswith("#"):
                             python_set.add(dep)
         except (FileNotFoundError, PermissionError, UnicodeDecodeError) as e:
-            console.print(f"[yellow]Warning:[/yellow] Could not access Pipfile: {str(e)}")
+            error_console.print(f"[yellow]Warning:[/yellow] Could not access Pipfile: {str(e)}")
             if strict:
                 raise ScannerError(f"Could not access Pipfile: {str(e)}") from e
         except Exception as e:
             if strict:
                 raise ScannerError(f"Failed to parse Pipfile: {str(e)}") from e
             else:
-                console.print(f"[yellow]Warning:[/yellow] Failed to parse Pipfile: {str(e)}")
+                error_console.print(f"[yellow]Warning:[/yellow] Failed to parse Pipfile: {str(e)}")

@@ -1,5 +1,5 @@
 from pathlib import Path
-from rich.table import Table
+from rich.markup import escape
 from ..utils.console import console
 from ..core.memory import MemoryEngine
 from ..utils.exceptions import ValidationError, ContextlyError
@@ -18,6 +18,10 @@ def memory_cmd(
     clear: bool = typer.Option(False, "--clear", help="Clear all stored memory conventions")
 ):
     """Inspect and manage the persistently stored team memory and conventions."""
+    if sum((auto or apply_all, learn is not None, delete is not None, clear)) > 1:
+        raise typer.BadParameter("Choose one of --auto, --learn, --delete, or --clear.")
+    if learn is not None and (not learn.strip() or not category.strip()):
+        raise typer.BadParameter("Rule text and category must contain non-whitespace characters.")
     root_dir = find_project_root(Path.cwd())
     
     try:
@@ -26,17 +30,21 @@ def memory_cmd(
         console.print(f"[bold red]Error:[/bold red] {e}")
         raise typer.Exit(code=1)
         
-    engine = MemoryEngine(root_dir)
-
     if auto or apply_all:
         from .learn import learn_cmd
         return learn_cmd(auto=True, apply_all=apply_all)
 
+    try:
+        engine = MemoryEngine(root_dir)
+    except (ContextlyError, OSError) as error:
+        console.print(f"[bold red]Memory Error:[/bold red] {escape(str(error))}")
+        raise typer.Exit(1)
+
     if learn:
         try:
-            added = engine.add_rule(category=category, rule_text=learn, confidence=1.0, source="user-taught")
+            added = engine.add_rule(category=category.strip(), rule_text=learn.strip(), confidence=1.0, source="user-taught")
             if added:
-                console.print(f"[bold green][OK][/bold green] Convention saved to memory vault under '{category}': {learn}")
+                console.print(f"[bold green][OK][/bold green] Convention saved to memory vault under '{escape(category.strip())}': {escape(learn.strip())}")
             else:
                 console.print("[yellow]A matching rule is already present in memory vault.[/yellow]")
             return
@@ -46,14 +54,10 @@ def memory_cmd(
 
     if delete:
         try:
-            memory = engine.load_memory()
-            initial_count = len(memory.rules)
-            memory.rules = [r for r in memory.rules if r.id != delete]
-            if len(memory.rules) == initial_count:
-                console.print(f"[yellow]Rule ID '{delete}' not found in memory vault.[/yellow]")
+            if not engine.delete_rule(delete):
+                console.print(f"[yellow]Rule ID '{escape(delete)}' not found in memory vault.[/yellow]")
             else:
-                engine.save_memory(memory)
-                console.print(f"[bold green][OK][/bold green] Rule '{delete}' deleted from memory vault.")
+                console.print(f"[bold green][OK][/bold green] Rule '{escape(delete)}' deleted from memory vault.")
             return
         except ContextlyError as e:
             console.print(f"\n[bold red]Memory Error:[/bold red] {e}")
@@ -61,9 +65,7 @@ def memory_cmd(
 
     if clear:
         try:
-            memory = engine.load_memory()
-            memory.rules = []
-            engine.save_memory(memory)
+            engine.clear_rules()
             console.print("[bold green][OK][/bold green] Memory vault cleared.")
             return
         except ContextlyError as e:
@@ -78,7 +80,7 @@ def memory_cmd(
     
     if not memory.rules:
         console.print("[yellow]Context-Ly memory is currently empty.[/yellow]")
-        console.print("Run [bold cyan]contextly learn --auto[/bold cyan] to discover and save team conventions.")
+        console.print("Run [bold cyan]contextly memory --auto[/bold cyan] to discover and save team conventions.")
         return
         
     console.print(f"[bold green]Stored Memory[/bold green] (Found {len(memory.rules)} rules)\n")
@@ -91,12 +93,12 @@ def memory_cmd(
         categories[rule.category].append(rule)
         
     for category, rules in sorted(categories.items()):
-        console.print(f"[bold cyan]{category}[/bold cyan]")
+        console.print(f"[bold cyan]{escape(category)}[/bold cyan]")
         sorted_rules = sorted(rules, key=lambda r: r.confidence, reverse=True)
         for rule in sorted_rules:
             conf_str = "High" if rule.confidence >= 0.9 else "Medium" if rule.confidence >= 0.7 else "Low"
             conf_color = "green" if rule.confidence >= 0.9 else "yellow"
-            source_tag = f"[dim]({rule.source})[/dim]"
+            source_tag = f"[dim]({escape(rule.source)})[/dim]"
             
-            console.print(f"  - [dim]\\[{rule.id}][/dim] {rule.rule} ([{conf_color}]{conf_str}[/{conf_color}] conf) {source_tag}")
+            console.print(f"  - [dim]\\[{rule.id}][/dim] {escape(rule.rule)} ([{conf_color}]{conf_str}[/{conf_color}] conf) {source_tag}")
         console.print()

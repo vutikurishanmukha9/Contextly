@@ -1,6 +1,7 @@
 import time
 import json
 import tracemalloc
+import pathspec
 from typing import List, Optional
 from pathlib import Path
 import typer
@@ -21,22 +22,21 @@ from contextly.core.metrics import (
 )
 from contextly.core.diagnostics import DiagnosticsContext
 from contextly.utils.console import console
+from contextly.utils.ignore import IgnoreEngine
+from contextly.utils.walker import RepoWalker
 
 def stats_cmd(
     path: str = typer.Option(".", "--path", "-p", help="Path to the repository to analyze"),
     as_json: bool = typer.Option(False, "--json", help="Output the stats as a stable JSON schema"),
     ignore: List[str] = typer.Option(None, "--ignore", "-i", help="Additional paths or patterns to ignore"),
-    top: int = typer.Option(3, "--top", help="Number of hotspots to show"),
+    top: int = typer.Option(3, "--top", min=1, help="Number of hotspots to show"),
 ):
     """
     Generate an enterprise repository health report.
     """
-    diagnostics = DiagnosticsContext()
-    diagnostics.clear()
-
     from contextly.utils.validation import require_directory_exists
     try:
-        require_directory_exists(Path(path))
+        root_dir = require_directory_exists(path)
     except Exception as e:
         if as_json:
             typer.echo(json.dumps([{"provider": "System", "metric": "error", "value": str(e), "severity": "CRITICAL", "metadata": {}}]))
@@ -44,23 +44,54 @@ def stats_cmd(
             console.print(f"[bold red]Error:[/bold red] {e}")
         raise typer.Exit(1)
 
+    return report_stats(root_dir, root_dir, as_json=as_json, ignore=ignore, top=top)
+
+
+def report_stats(
+    root_dir: Path,
+    target_dir: Path,
+    *,
+    as_json: bool,
+    ignore: Optional[List[str]] = None,
+    top: int,
+    no_default_excludes: bool = False,
+):
+    diagnostics = DiagnosticsContext()
+    diagnostics.clear()
     if not as_json:
         console.print("[dim]Analyzing repository health...[/dim]")
 
     tracemalloc.start()
     start_time = time.time()
 
-    # 1. Build Graph (Pass 1 & 2)
-    builder = ImportGraphBuilder(Path(path))
-    graph = builder.build()
+    try:
+        builder = ImportGraphBuilder(
+            root_dir, target_dir=target_dir, no_default_excludes=no_default_excludes, use_cache=True,
+        )
+        if ignore:
+            patterns = pathspec.PathSpec.from_lines("gitignore", ignore)
+            ignorer = IgnoreEngine(root_dir, no_default_excludes=no_default_excludes)
 
-    # 2. Validate Graph (Pass 3)
-    validator = GraphValidator()
-    graph = validator.validate(graph)
+            def skip(candidate: Path) -> bool:
+                relative = candidate.relative_to(root_dir).as_posix()
+                return ignorer.is_ignored(candidate) or patterns.match_file(
+                    relative + "/" if candidate.is_dir() else relative
+                )
 
-    end_time = time.time()
-    _, peak_memory = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+            walker = RepoWalker(target_dir, skip_predicate=skip)
+            file_paths = [
+                (Path(directory) / filename).relative_to(root_dir).as_posix()
+                for directory, _, filenames in walker.walk()
+                for filename in filenames
+            ]
+            graph = builder.build(file_paths=file_paths)
+        else:
+            graph = builder.build()
+        graph = GraphValidator().validate(graph)
+        end_time = time.time()
+        _, peak_memory = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
 
     execution_time = end_time - start_time
     peak_memory_mb = peak_memory / (1024 * 1024)
@@ -101,7 +132,7 @@ def stats_cmd(
         return
 
     # Render Rich Report
-    _render_rich_report(path, all_metrics, execution_time, peak_memory_mb, top)
+    _render_rich_report(str(target_dir), all_metrics, execution_time, peak_memory_mb, top)
 
 
 def _render_rich_report(path: str, metrics: List[dict], time_sec: float, mem_mb: float, top: int):

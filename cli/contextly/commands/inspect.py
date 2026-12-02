@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Optional
 from rich.table import Table
 from ..utils.console import console
 from ..utils.exceptions import ValidationError, ContextlyError
@@ -9,12 +10,18 @@ import typer
 
 def inspect_cmd(
     no_default_excludes: bool = typer.Option(False, "--no-default-excludes", help="Do not exclude default skip lists (like node_modules, dist, etc.)"),
-    output_format: str = typer.Option("text", "--format", help="Output format ('text' or 'json')")
+    output_format: str = typer.Option("text", "--format", help="Output format ('text' or 'json')"),
+    target: Optional[Path] = None,
+    top: int = typer.Option(5, "--top", min=1, help="Number of files in the text report"),
 ):
-    """Deep dive into repository complexity and structure"""
+    """Report the largest files in the repository."""
     try:
         root_dir = find_project_root(Path.cwd())
-        require_directory_exists(str(root_dir))
+        target_dir = require_directory_exists(str(target or root_dir))
+        try:
+            target_dir.relative_to(root_dir)
+        except ValueError:
+            raise ValidationError("Target directory must be inside the project root directory.")
     except ValidationError as e:
         if output_format == "json":
             import json
@@ -30,7 +37,7 @@ def inspect_cmd(
         status_ctx.start()
         
     try:
-        file_sizes = engine.inspect()
+        file_sizes = engine.inspect() if target is None else engine.inspect(target_dir)
     except Exception as e:
         if output_format != "json":
             status_ctx.stop()
@@ -45,11 +52,11 @@ def inspect_cmd(
         status_ctx.stop()
         console.print("\n[bold green][OK][/bold green] Inspection complete!\n")
         
-        table = Table(title="Top 5 Largest Files (Potential Token Hogs)")
+        table = Table(title=f"Top {top} Largest Files")
         table.add_column("Size (KB)", justify="right", style="cyan")
         table.add_column("File Path", style="magenta")
         
-        for size, path in file_sizes[:5]:
+        for size, path in file_sizes[:top]:
             rel_path = path.relative_to(root_dir)
             kb_size = size / 1024
             

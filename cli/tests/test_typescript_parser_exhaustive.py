@@ -85,9 +85,9 @@ def test_typescript_parser_exhaustive(tmp_path):
 
 def test_typescript_parser_relative_out_of_bounds(tmp_path):
     parser = TypeScriptASTParser()
-    content = "import x from '............/out/of/bounds';"
+    content = "import x from '../../out/of/bounds';"
     dto = parser.parse("src/file.ts", content, str(tmp_path))
-    assert "src/............/out/of/bounds" in dto.imports
+    assert "../../out/of/bounds" in dto.imports
 
 def test_typescript_parser_tsconfig_path_resolve(tmp_path):
     # Setup valid tsconfig

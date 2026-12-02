@@ -23,6 +23,26 @@ class EntityMethod(BaseModel):
     decorators: List[str] = Field(default_factory=list)
     docstring: Optional[str] = None
 
+class SymbolOccurrence(BaseModel):
+    name: str
+    start_line: int
+    end_line: int
+    shadowed: bool = False
+
+
+class ImportBinding(BaseModel):
+    local_name: str
+    module: str
+    imported_name: Optional[str] = None
+    line: int
+
+
+class ExportBinding(BaseModel):
+    name: str
+    symbol: str
+    module: Optional[str] = None
+
+
 class ExtractedEntity(BaseModel):
     name: str
     kind: EntityKind
@@ -36,6 +56,9 @@ class ExtractedEntity(BaseModel):
     parent_classes: List[str] = Field(default_factory=list)
     decorators: List[str] = Field(default_factory=list)
     called_entities: List[str] = Field(default_factory=list)
+    start_line: Optional[int] = None
+    end_line: Optional[int] = None
+    calls: List[SymbolOccurrence] = Field(default_factory=list)
 
 class ParsedFileDTO(BaseModel):
     """
@@ -47,6 +70,12 @@ class ParsedFileDTO(BaseModel):
     imports: List[str] # Absolute repository paths or third-party module names
     entities: List[ExtractedEntity] = Field(default_factory=list)
     error: Optional[str] = None
+    import_bindings: List[ImportBinding] = Field(default_factory=list)
+    export_bindings: List[ExportBinding] = Field(default_factory=list)
+    star_exports: List[str] = Field(default_factory=list)
+    import_lines: Dict[str, int] = Field(default_factory=dict)
+    binding_metadata: bool = False
+    content_hash: Optional[str] = None
 
 class BaseASTParser(ABC):
     """

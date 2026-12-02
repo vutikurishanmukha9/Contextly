@@ -6,6 +6,7 @@ from pathlib import Path
 from contextly.core.memory.engine import MemoryEngine
 from contextly.types.models import RepositoryKnowledge, KnowledgeNode, Relationship
 from contextly.utils.exceptions import ContextlyError
+from ..analyzer.snapshot import AnalysisSnapshot, snapshot_path
 
 class ExplainerEngine:
 
@@ -14,6 +15,9 @@ class ExplainerEngine:
         self.memory_engine = MemoryEngine(self.root_dir)
         
     def _load_knowledge(self) -> RepositoryKnowledge:
+        snapshot = snapshot_path(self.root_dir)
+        if snapshot.is_file():
+            return AnalysisSnapshot.model_validate_json(snapshot.read_bytes()).knowledge
         knowledge_file = self.root_dir / ".contextly" / "repository.json"
         if not knowledge_file.exists():
             raise ContextlyError("Repository knowledge not found. Please run 'contextly analyze' first.")

@@ -1,271 +1,135 @@
 # Context-Ly
 
-[![PyPI version](https://img.shields.io/pypi/v/contextly.svg)](https://pypi.org/project/contextly/)
-[![Python Version](https://img.shields.io/pypi/pyversions/contextly.svg)](https://pypi.org/project/contextly/)
-[![Test Suite](https://img.shields.io/badge/tests-328%20passed-success)](https://github.com/vutikurishanmukha9/Contextly)
-[![Coverage](https://img.shields.io/badge/coverage-90.54%25-brightgreen)](https://github.com/vutikurishanmukha9/Contextly)
-[![Security Status](https://img.shields.io/badge/security-0%20vulnerabilities-brightgreen)](https://github.com/vutikurishanmukha9/Contextly)
-[![License](https://img.shields.io/badge/license-Proprietary-blue)](https://github.com/vutikurishanmukha9/Contextly/blob/main/LICENSE)
+**Build focused repository context for AI coding assistants.**
 
-> **The Ultimate Context-as-Code & Context Intelligence Engine for LLMs**  
-> Build context once. Eliminate hallucinations. Supercharge Claude 3.7, ChatGPT o3, DeepSeek, and Gemini with surgical repository intelligence.
+[![PyPI version](https://img.shields.io/pypi/v/contextly)](https://pypi.org/project/contextly/)
+[![Python 3.9–3.12](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.12-3776AB)](https://pypi.org/project/contextly/)
+[![CLI tests](https://github.com/vutikurishanmukha9/Contextly/actions/workflows/test.yml/badge.svg)](https://github.com/vutikurishanmukha9/Contextly/actions/workflows/test.yml)
 
----
+Contextly maps your repository, traces which code depends on a file or symbol, and gathers the relevant source, tests, and team conventions into a prompt you can give to your AI assistant. Analysis and prompt generation run locally.
 
-## Why Context-Ly?
+[Quick start](#quick-start) · [Review a change](#review-a-change) · [Command reference](#command-reference) · [Changelog](https://github.com/vutikurishanmukha9/Contextly/blob/main/cli/CHANGELOG.md)
 
-Modern AI coding assistants are only as good as the context you feed them. Dumping entire codebases into an LLM wastes thousands of tokens, blows through context windows, and drowns the model in irrelevant boilerplate. Explaining your codebase by hand in every new chat prompt is tedious and inconsistent.
+## Quick start
 
-**Context-Ly solves this forever.** It turns your codebase into a living **Context Memory Layer**:
-- **Extracts Deep Structural Knowledge**: Uses native AST parsing and knowledge graph clustering to understand imports, call trees, and core architecture hubs.
-- **1-Step Prompt Synthesis**: Packs code and automatically fuses high-level repository context directly into your clipboard—ready to paste in 1 step.
-- **Pinpoint Blast Radius**: Calculates the exact downstream impact of modifying any file before you write code.
-- **Persistent Team Memory**: Discovers, learns, and remembers your team's coding conventions and architectural rules across sessions.
-- **Security Hardened**: Zero telemetry, prompt-injection resistant delimiters, and automated clipboard isolation for CI.
-
----
-
-## Installation
-
-Install Context-Ly directly via `pip` or `uv`:
+Install with pip. Contextly requires Python **3.9–3.12**.
 
 ```bash
-# Using pip
-pip install contextly
-
-# Using uv
-uv tool install contextly
+python -m pip install contextly
 ```
 
-Verify your installation:
+If you use uv, run `uv tool install contextly`.
+
+From your repository root, run these three commands.
 
 ```bash
-contextly --help
-```
-
----
-
-## Quick Start (in 30 Seconds)
-
-Get up and running in any project with 3 commands:
-
-```bash
-# 1. Initialize Context-as-Code with auto-detected tech stack profiles
 contextly init --quick
-
-# 2. Analyze repository architecture & generate PROJECT_CONTEXT.md
 contextly analyze
-
-# 3. Pack your target code & automatically fuse intelligence to clipboard
-contextly pack src/components
+contextly pack . --max-tokens 16000
 ```
 
-**Done!** Your clipboard now contains a synthesized, token-optimized context prompt complete with architecture maps, team conventions, and target source code—ready to paste directly into ChatGPT, Claude, or any LLM.
+`analyze` writes `PROJECT_CONTEXT.md` with the project structure, likely entry points, and import hubs. `pack` saves a Markdown pack in `.contextly/packs/` and copies the combined architecture and pack to your clipboard when available. Use `contextly --help` to explore all five commands.
 
----
+## Review a change
 
-## The 5 Core Powerhouse Commands
-
-Context-Ly consolidates repository intelligence into **5 powerhouse commands**:
-
-```text
-Usage: contextly [OPTIONS] COMMAND [ARGS]...
-
-Context Intelligence Engine for LLMs
-
-+- Commands ------------------------------------------------------------------+
-| init      Initialize Context-as-Code with auto-detected stack profiles      |
-| analyze   Analyze architecture, health scorecard, hubs, and complexity      |
-| pack      Bundle, optimize, and fuse repository context for instant LLM     |
-|           export                                                            |
-| impact    Analyze blast radius of modifying a target file or explain domain |
-|           architecture                                                      |
-| memory    Inspect, learn, and discover persistently stored team conventions |
-+-----------------------------------------------------------------------------+
-```
-
----
-
-### 1. `contextly init` — Smart Context-as-Code Setup
-
-Initializes Context-Ly in your repository with automatic framework detection and tailored packing profiles.
+Use **focused packing** to build a review prompt around changes in a Git repository. This workflow and symbol-level impact require **Contextly 1.1.2 or newer**. See the [changelog](https://github.com/vutikurishanmukha9/Contextly/blob/main/cli/CHANGELOG.md) for release status.
 
 ```bash
-# Interactive guided setup
-contextly init
+contextly pack --diff-base HEAD --task "Review retry logic" --max-prompt-tokens 8000 --stdout > review.md
+```
 
-# Non-interactive instant setup (perfect for CI or scripts)
+- **Choose a base.** `HEAD` compares your working tree with the current commit. Use an earlier local commit or ref to include committed changes. The comparison includes eligible staged, unstaged, and untracked files.
+- **Set a budget.** `--max-prompt-tokens` covers the complete prompt, including architecture, conventions, and framing. Focused mode defaults to 16,000 tokens when you omit this option.
+- **Check the evidence.** The prompt selects changed definitions or diff hunks, related code, and tests. In `.contextly/packs/`, Contextly saves the `*.prompt.md` and a `*.selection.json` manifest with selected and excluded ranges, reasons, deleted paths, and cache statistics. Add `--explain-selection` to print the manifest path to stderr while keeping the prompt alone in `review.md`.
+
+## Command reference
+
+| Command | Use it to |
+| --- | --- |
+| [`init`](#init) | Detect your stack and create reusable packing profiles. |
+| [`analyze`](#analyze) | Map the architecture, inspect large files, and find dependency hubs. |
+| [`pack`](#pack) | Export repository context for a directory, task, or Git change. |
+| [`impact`](#impact) | Trace dependents of a file or symbol, or explain a domain. |
+| [`memory`](#memory) | Store, discover, and share team conventions. |
+
+Run `contextly <command> --help` for the full option list. Paths and profile names in the examples are illustrative.
+
+### `init`
+
+Create `.contextly/config.yaml` with profiles based on the detected stack. Use `--quick` for non-interactive setup and `--force` to reinitialize an existing configuration.
+
+```bash
 contextly init --quick
-
-# Force re-initialization
-contextly init --force
 ```
 
-**Key Features:**
-- **Stack & Framework Detection**: Automatically detects React, Next.js, Vue, FastAPI, Flask, Django, Express, Go, Rust, and Python.
-- **Smart Profiles**: Automatically configures `.contextly/config.yaml` with workspace profiles (e.g., `frontend`, `backend`, `api`).
+### `analyze`
 
----
-
-### 2. `contextly analyze` — Unified Architecture & Health Intelligence
-
-Analyzes repository structure, dependencies, and architectural complexity. Subsumes `summary`, `stats`, and `inspect`.
+Generate `PROJECT_CONTEXT.md` and save the architecture graph in `.contextly/repository.json`. The combined graph and context are also available in `.contextly/analysis.json`. Pass a directory to scope the analysis.
 
 ```bash
-# Standard analysis: Generates PROJECT_CONTEXT.md and intelligence summary
-contextly analyze
-
-# High-level human-readable architecture summary & entry points
 contextly analyze --summary
-
-# Enterprise repository health scorecard, modularity, & hub hotspots
 contextly analyze --stats
-
-# Deep AST inspection, complexity hotspots, & token consumption
-contextly analyze --inspect
-
-# Target-specific formatting for Claude XML or ChatGPT Markdown
+contextly analyze src --inspect --top 10
 contextly analyze --model claude
-contextly analyze --model chatgpt
 ```
 
-**Generated Artifacts:**
-- `PROJECT_CONTEXT.md`: An AI-optimized architecture document detailing technologies, entry points, core abstractions, and conventions.
+Use `--summary` for entry points and hubs, `--stats` for repository health metrics, and `--inspect` for the largest files. Architecture output defaults to the ChatGPT format. Use `--format json` for scripts.
 
----
+### `pack`
 
-### 3. `contextly pack` — 1-Step Prompt & Intelligence Fusion
-
-Bundles a target directory into an LLM-ready Context Pack and automatically synthesizes high-level architectural intelligence. Subsumes `export`.
+Pack a directory or a saved profile. The standard pack includes file structure and signatures. Add `--raw` to include source bodies or `--standalone` to omit the architecture layer from the exported prompt.
 
 ```bash
-# Pack a directory with automatic PROJECT_CONTEXT.md clipboard fusion
 contextly pack src/auth --name auth-module
-
-# Pack without fusing the architecture layer (raw code pack only)
-contextly pack src/auth --standalone
-
-# Pack using a pre-configured profile from .contextly/config.yaml
 contextly pack --profile frontend
-
-# Task-focused packing: drops least relevant files to fit token budget
-contextly pack src/ --task "refactor payment webhooks" --max-tokens 32000
-
-# Export as an environment variable script for CI/terminal pipelines
-contextly pack src/auth --env
+contextly pack src/auth --stdout > auth-context.md
 ```
 
-**Intelligence Fusion:**
-By default, `pack` fuses the repository intelligence layer with the target code pack in memory and copies the complete prompt to your clipboard with zero manual export steps.
+| Option | What it limits |
+| --- | --- |
+| `--max-tokens` | The saved pack. The architecture added during standard export is outside this budget. |
+| `--max-prompt-tokens` | The complete focused prompt. Use it with a Git base or on its own. |
 
----
+Contextly labels counts as estimates when a local `cl100k_base` tokenizer is unavailable. Python 3.9 uses estimates by default. Use `--strict-prompt-budget` to require an exact count from the local tokenizer. For automation, use `--stdout` for the prompt, `--format json` for pack metadata, or `--env` for a POSIX shell assignment.
 
-### 4. `contextly impact` — Blast Radius & Domain Intelligence
+### `impact`
 
-Calculates the ripple effect of changing a file before modifying it. Subsumes `explain`.
+Trace affected files and symbols through the static dependency graph for Python, JavaScript, and TypeScript. In symbol-level JSON output, dependency chains include source locations when available. Dynamic dispatch and some runtime imports may be unresolved.
 
 ```bash
-# Compute blast radius risk for a file
-contextly impact src/core/engine.py
-
-# Render a hierarchical visual cascade tree diagram
-contextly impact src/core/engine.py --visual
-
-# Explain a domain's architecture and entry points
-contextly impact auth --explain
-
-# Run without copying to clipboard (CI / privacy)
-contextly impact src/core/engine.py --no-clipboard
+contextly impact src/auth/session.py --visual
+contextly impact "src/auth/session.py::refresh_session" --format json
+contextly impact auth --explain --no-clipboard
 ```
 
-**Visual Cascade Tree Example:**
+### `memory`
 
-```text
-* src/core/engine.py (Modified Target)
-  ├── [HIGH] src/api/routes.py
-  ├── [HIGH] src/services/worker.py
-  ├── ... and 2 more HIGH risk files
-  ├── [MEDIUM] src/models/schema.py
-  ├── ... and 3 more MEDIUM risk files
-  └── [LOW] tests/test_engine.py
-```
-
----
-
-### 5. `contextly memory` — Team Memory & Knowledge Vault
-
-Maintains persistent team conventions, architectural rules, and coding standards. Subsumes `learn` and `discover`.
+List saved conventions, add a rule, or review suggestions discovered in the codebase.
 
 ```bash
-# View all stored team conventions grouped by category
 contextly memory
-
-# Teach a custom convention
-contextly memory --learn "All database queries must use async session context" --category "Database"
-
-# Automatically discover emergent conventions from the codebase
+contextly memory --learn "Use an async session for database queries" --category Database
 contextly memory --auto
-
-# Non-interactively accept and persist all discovered conventions
-contextly memory --auto --apply-all
-
-# Delete a convention by ID
-contextly memory --delete c4a89f
-
-# Clear the memory vault
-contextly memory --clear
 ```
 
-**Persistent Vault:**
-Conventions are stored in version-controlled `.contextly/memory/rules.yaml`, ensuring that every team member and AI assistant follows identical guidelines.
+Add `--apply-all` to `--auto` to save all suggestions non-interactively. Use `--delete <id>` to remove a rule, or `--clear` to remove all saved rules. Track `.contextly/memory/rules.yaml` in Git to share conventions with your team.
 
----
+## Local operation and configuration
 
-## Backward Compatibility Matrix
+- **Source selection.** Analysis, packs, and impact use root and nested `.gitignore` and `.contextlyignore` files. Nested rules apply in their own directories. Memory discovery can inspect ignored monorepo packages while skipping common dependency, build, and sensitive directories.
+- **Clipboard.** Use `--no-clipboard` with `pack` or `impact --explain` to save the result without copying it. Clipboard access is disabled in CI.
+- **Compatibility.** The legacy `export`, `explain`, `stats`, `summary`, `inspect`, `learn`, and `discover` commands remain available as hidden aliases.
 
-All 7 legacy commands remain active as hidden aliases (`hidden=True`). Existing scripts and workflows continue to work without breaking:
+## Project resources
 
-| Legacy Command | Modern Equivalent | Status |
-| :--- | :--- | :--- |
-| `contextly export <pack>` | `contextly pack` *(automatic fusion)* | Active Alias |
-| `contextly stats` | `contextly analyze --stats` | Active Alias |
-| `contextly summary` | `contextly analyze --summary` | Active Alias |
-| `contextly inspect` | `contextly analyze --inspect` | Active Alias |
-| `contextly explain <domain>` | `contextly impact <domain> --explain` | Active Alias |
-| `contextly learn` | `contextly memory --auto` / `--learn` | Active Alias |
-| `contextly discover` | `contextly memory --auto` | Active Alias |
-
----
-
-## Security & Privacy by Design
-
-Context-Ly is built for enterprise engineering environments:
-
-- **100% Local Execution**: All AST parsing, graph building, and analysis run locally on your CPU. No source code or telemetry is ever transmitted over the network.
-- **Prompt Injection Defense**: Encapsulates context layers and escapes closing tags (`</context_pack>` -> `&lt;/context_pack&gt;`) to prevent prompt boundary escaping attacks.
-- **Clipboard Isolation**: All clipboard operations respect the `--no-clipboard` flag and automatically disable clipboard access when running in CI environments (`CI=true`).
-- **Zero Vulnerabilities**: 100% clean security audit with zero known package vulnerabilities.
-
----
-
-## Ignore Philosophy
-
-Context-Ly respects distinct ignore policies depending on the operation:
-1. **Packing & Inspection (`pack`, `analyze --inspect`)**: Strictly obeys `.gitignore` and `.contextlyignore` to prevent bundling `node_modules`, build artifacts, and vendor files into your prompt budget.
-2. **Architecture & Memory Discovery (`analyze`, `memory --auto`)**: Bypasses `.gitignore` for monorepo subpackages (e.g. `frontend/`) while enforcing minimal skip-lists (`.git`, `.venv`), ensuring valid application architecture is never missed.
-
----
-
-## Tech Stack & Requirements
-
-- **Python**: `>= 3.9`
-- **CLI Framework**: Typer & Rich
-- **AST Parsing**: Tree-Sitter & Python `ast`
-- **Graph Engine**: Knowledge Graph with reverse adjacency traversal
-- **Packaging**: Setuptools & PyPI
-
----
+| Resource | What you’ll find |
+| --- | --- |
+| [Changelog](https://github.com/vutikurishanmukha9/Contextly/blob/main/cli/CHANGELOG.md) | New features, fixes, and compatibility changes. |
+| [Context quality benchmark](https://github.com/vutikurishanmukha9/Contextly/blob/main/docs/context-quality.md) | Reproducible Python and TypeScript comparisons for focused packing. |
+| [Codebase map](https://github.com/vutikurishanmukha9/Contextly/blob/main/docs/codebase-map.md) | The CLI components and how they fit together. |
+| [Audit and release checklist](https://github.com/vutikurishanmukha9/Contextly/blob/main/docs/audit-and-release.md) | Known limitations and release verification. |
+| [Security policy](https://github.com/vutikurishanmukha9/Contextly/blob/main/SECURITY.md) | How to report a vulnerability privately. |
 
 ## License
 
-This project is proprietary and distributed under the Contextly End-User License Agreement (EULA). See the [LICENSE](https://github.com/vutikurishanmukha9/Contextly/blob/main/LICENSE) file for details.
+Contextly is proprietary and distributed under the [Contextly End-User License Agreement](https://github.com/vutikurishanmukha9/Contextly/blob/main/LICENSE).

@@ -40,6 +40,12 @@ class ChatGPTGenerator(BaseGenerator):
             "backend_tooling": ", ".join(self.intelligence.frameworks.backend) if self.intelligence.frameworks.backend else "None detected"
         }
         stack_identity_json = json.dumps(stack_identity, indent=2)
+        overview = self._graph_overview()
+        graph_section = (
+            "\n## Dependency Graph Overview\n```json\n"
+            + json.dumps(overview, indent=2)
+            + "\n```\n"
+        ) if overview else ""
 
         markdown = f"""# Project Context Intelligence
 
@@ -60,5 +66,6 @@ class ChatGPTGenerator(BaseGenerator):
 ## Dependency Weight
 - **NPM Packages**: {npm_count}
 - **Python Packages**: {py_count}
+{graph_section}
 """
         return markdown

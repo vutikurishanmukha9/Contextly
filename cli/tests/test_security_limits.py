@@ -41,7 +41,5 @@ def test_typescript_parser_file_size_limit(tmp_path):
     tsconfig.write_text(oversized_content)
     
     parser = TypeScriptASTParser()
-    parser._load_tsconfig(str(repo_dir))
-    
-    # Paths should remain empty because it skipped the oversized file
-    assert parser._tsconfig_paths == []
+    dto = parser.parse("src/main.ts", 'import { item } from "@/item";', str(repo_dir))
+    assert dto.imports == ["@/item"]

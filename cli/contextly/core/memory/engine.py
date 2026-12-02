@@ -5,10 +5,8 @@ import yaml
 from pathlib import Path
 from datetime import datetime, timezone
 from ...types.models import ProjectMemory, MemoryRule
-from ...utils.console import console
 from ...utils.exceptions import MemoryVaultError, MemoryVaultCorruptionError
 from contextlib import contextmanager
-import time
 
 class MemoryEngine:
     """Manages the persistence of learned team conventions and architecture hints."""
@@ -25,23 +23,22 @@ class MemoryEngine:
             self.memory_dir.mkdir(parents=True, exist_ok=True)
             
         if not self.memory_file.exists():
-            self._save_memory(ProjectMemory())
+            with self._lock():
+                if not self.memory_file.exists():
+                    self._save_memory(ProjectMemory())
 
     @contextmanager
     def _lock(self):
-        """Cross-platform atomic locking using filelock."""
-        from filelock import FileLock, Timeout
-        import os, time
+        """Acquire the OS lock for this vault with a bounded wait."""
+        from portalocker import Lock
+        from portalocker.exceptions import LockException
+
         lock_file = self.memory_dir / "rules.lock"
-        
-        # REL-002: Removed stale lock breaking heuristic to prevent lock race conditions and DB corruption.
-        # filelock automatically manages timeouts natively.
-                
         try:
-            with FileLock(lock_file, timeout=5):
+            with Lock(lock_file, mode="a", timeout=5):
                 yield
-        except Timeout:
-            raise MemoryVaultError("Could not acquire memory lock after 5 seconds. Vault is deadlocked.")
+        except LockException as error:
+            raise MemoryVaultError("Could not acquire the memory vault lock.") from error
             
     def _save_memory(self, memory: ProjectMemory):
         """Serializes the ProjectMemory model to YAML and writes it atomically."""
@@ -61,7 +58,7 @@ class MemoryEngine:
         try:
             with open(self.memory_file, "r", encoding="utf-8") as f:
                 data = yaml.safe_load(f)
-                if not data:
+                if data is None:
                     return ProjectMemory()
                 if not isinstance(data, dict):
                     raise MemoryVaultCorruptionError("Memory file is corrupt (expected a mapping).")
@@ -128,4 +125,23 @@ class MemoryEngine:
         """Saves memory to disk."""
         with self._lock():
             self._save_memory(memory)
+
+    def delete_rule(self, rule_id: str) -> bool:
+        """Remove one rule from the latest vault state."""
+        with self._lock():
+            memory = self.load_memory()
+            remaining = [rule for rule in memory.rules if rule.id != rule_id]
+            if len(remaining) == len(memory.rules):
+                return False
+            memory.rules = remaining
+            self._save_memory(memory)
+            return True
+
+    def clear_rules(self) -> None:
+        """Clear the vault after validating the current data."""
+        with self._lock():
+            memory = self.load_memory()
+            if memory.rules:
+                memory.rules = []
+                self._save_memory(memory)
 

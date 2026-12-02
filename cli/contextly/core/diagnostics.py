@@ -1,7 +1,7 @@
 from typing import List, Dict
 from dataclasses import dataclass, field
 import threading
-from ..utils.console import console
+from ..utils.console import error_console
 
 @dataclass
 class DiagnosticMessage:
@@ -65,14 +65,14 @@ class DiagnosticsContext:
             if not msgs_to_print:
                 return
                 
-            console.print("\n[bold]Diagnostic Report:[/bold]")
+            error_console.print("\n[bold]Diagnostic Report:[/bold]")
             for msg in msgs_to_print:
                 if msg.severity == "ERROR":
-                    console.print(f"[red][{msg.component}] ERROR:[/red] {msg.message}")
+                    error_console.print(f"[red][{msg.component}] ERROR:[/red] {msg.message}")
                 elif msg.severity == "WARNING":
-                    console.print(f"[yellow][{msg.component}] WARNING:[/yellow] {msg.message}")
+                    error_console.print(f"[yellow][{msg.component}] WARNING:[/yellow] {msg.message}")
                 else:
-                    console.print(f"[blue][{msg.component}] INFO:[/blue] {msg.message}")
+                    error_console.print(f"[blue][{msg.component}] INFO:[/blue] {msg.message}")
 
     def clear(self) -> None:
         """Clears all diagnostics."""

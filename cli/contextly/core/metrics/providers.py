@@ -317,12 +317,7 @@ class ModularityMetricsProvider(MetricsProvider):
         file_to_module = {}
         for n in graph.nodes:
             if n.type == NodeType.FILE:
-                try:
-                    path = Path(n.file_path)
-                    module = path.parent.name if path.parent.name else "root"
-                except:
-                    module = "unknown"
-                file_to_module[n.id] = module
+                file_to_module[n.id] = Path(n.path).parent.name or "root"
         
         node_to_module = {}
         for r in graph.relationships:

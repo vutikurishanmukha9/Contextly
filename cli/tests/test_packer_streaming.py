@@ -1,3 +1,6 @@
+import os
+import time
+
 import pytest
 from pathlib import Path
 from unittest.mock import patch
@@ -104,7 +107,11 @@ def test_packer_cleans_stale_part_files(tmp_path):
     
     stale_part = packs_dir / "old_stale.contextpack.md.part"
     stale_part.write_text("corrupted left-over content")
+    old = time.time() - 2 * 24 * 60 * 60
+    os.utime(stale_part, (old, old))
     assert stale_part.exists()
+    active_part = packs_dir / ".tmp-pack-other-job.part"
+    active_part.touch()
 
     txt_file = repo_dir / "test.txt"
     txt_file.write_text("Hello")
@@ -119,6 +126,7 @@ def test_packer_cleans_stale_part_files(tmp_path):
     )
 
     assert not stale_part.exists()
+    assert active_part.exists()
 
 
 def test_packer_cleans_temp_file_on_error(tmp_path):
@@ -143,4 +151,5 @@ def test_packer_cleans_temp_file_on_error(tmp_path):
     packs_dir = repo_dir / ".contextly" / "packs"
     part_files = list(packs_dir.glob("*.part")) + list(packs_dir.glob("*.tmp"))
     assert len(part_files) == 0
+    assert not list(packs_dir.glob("*.contextpack.md"))
 

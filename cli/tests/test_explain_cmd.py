@@ -16,6 +16,7 @@ def test_explain_command_success(monkeypatch, tmp_path):
             
     monkeypatch.setattr("contextly.commands.explain.ExplainerEngine", MockEngine)
     
+    monkeypatch.delenv("CI", raising=False)
     # Mock pyperclip
     mock_clipboard = []
     def mock_copy(text):

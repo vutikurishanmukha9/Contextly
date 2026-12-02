@@ -1,7 +1,22 @@
+import hashlib
 import os
+import re
 import time
 import uuid
 from pathlib import Path
+
+from .paths import safe_resolve
+
+
+def _extended_windows_path(path: Path) -> Path:
+    if os.name != "nt":
+        return path
+    absolute = os.path.abspath(path)
+    if len(absolute) < 216 or absolute.startswith("\\\\?\\"):
+        return path
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
 
 def _cleanup_stale_parts(parent_dir: Path) -> None:
     """Removes orphaned .part files older than 24 hours."""
@@ -17,12 +32,12 @@ def _cleanup_stale_parts(parent_dir: Path) -> None:
     except OSError:
         pass
 
-def atomic_write(filepath: Path, content: str, encoding: str = "utf-8") -> None:
+def atomic_write(filepath: Path, content: str, encoding: str = "utf-8", *, newline=None) -> None:
     """
     Writes content to a file atomically to prevent data corruption during crashes or interrupts.
     Creates a temporary file in the same directory and renames it to the target path.
     """
-    filepath = Path(filepath)
+    filepath = _extended_windows_path(Path(filepath))
     parent_dir = filepath.parent
     parent_dir.mkdir(parents=True, exist_ok=True)
     
@@ -45,7 +60,7 @@ def atomic_write(filepath: Path, content: str, encoding: str = "utf-8") -> None:
     if fd is None or temp_path is None:
         raise OSError(f"Could not reserve a temporary file in {parent_dir}")
     try:
-        with os.fdopen(fd, 'w', encoding=encoding) as f:
+        with os.fdopen(fd, 'w', encoding=encoding, newline=newline) as f:
             f.write(content)
             f.flush()
             os.fsync(f.fileno()) # Force write to disk
@@ -62,7 +77,7 @@ def atomic_write(filepath: Path, content: str, encoding: str = "utf-8") -> None:
                     os.close(fd_dir)
             except OSError:
                 pass
-    except Exception:
+    except BaseException:
         # Cleanup temp file on failure
         try:
             os.remove(temp_path)
@@ -70,12 +85,10 @@ def atomic_write(filepath: Path, content: str, encoding: str = "utf-8") -> None:
             pass
         raise
 
-import re
-
 def sanitize_filename(name: str) -> str:
     """Replaces invalid filename characters with underscores and removes trailing dots/spaces."""
-    name = re.sub(r'[\\/*?:"<>|]', '_', name)
-    return name.rstrip('. ')[:100]
+    name = re.sub(r'[\\/*?:"<>|\x00-\x1f]', '_', name)
+    return name[:100].rstrip('. ')
 
 def save_command_result(command_name: str, args: list[str], content: str, root_dir: Path) -> Path:
     """
@@ -94,10 +107,16 @@ def save_command_result(command_name: str, args: list[str], content: str, root_d
         
     safe_name = sanitize_filename(cmd_full_name)
         
-    cmd_dir = root_dir / ".contextly" / "exports" / safe_name
-    cmd_dir.mkdir(parents=True, exist_ok=True)
-    
+    export_dir = safe_resolve(root_dir / ".contextly" / "exports", root_dir)
+    cmd_dir = export_dir / safe_name
     out_file = cmd_dir / f"{safe_name}_result.md"
+    if os.name == "nt" and len(str(out_file)) >= 250:
+        digest = hashlib.sha256("\0".join([command_name, *args]).encode()).hexdigest()[:10]
+        safe_name = f"contextly {sanitize_filename(command_name)[:24]}-{digest}"
+        out_file = export_dir / safe_name / "result.md"
+    safe_resolve(out_file.parent, root_dir)
+    if os.name == "nt" and len(str(out_file)) >= 250:
+        out_file = _extended_windows_path(out_file)
     atomic_write(out_file, content)
     
     return out_file

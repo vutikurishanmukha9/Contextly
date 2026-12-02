@@ -40,6 +40,9 @@ jobs:
     - name: Run linting
       run: npm run lint
 
+    - name: Check TypeScript
+      run: npm run typecheck
+
     - name: Build project
       run: npm run build
 

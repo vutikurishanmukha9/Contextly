@@ -1,99 +1,97 @@
+from functools import lru_cache
 from pathlib import Path
-import pathspec
-import functools
+
+from pathspec import GitIgnoreSpec
+from pathspec.patterns import GitWildMatchPattern
+
+from ..core.diagnostics import DiagnosticsContext
+from .constants import ALWAYS_SKIP_DIRS, is_security_critical_dir, is_security_critical_file
+from .exceptions import ValidationError
+from .paths import resolve_source_file
+
 
 class IgnoreEngine:
-    """Centralized ignore logic for Context-Ly"""
-    
+    """Apply repository ignore rules in root-to-leaf order."""
+
     def __init__(self, root_dir: Path, no_default_excludes: bool = False):
         self.root_dir = root_dir.absolute()
         self.root_dir_resolved = root_dir.resolve()
         self.no_default_excludes = no_default_excludes
-        
-        from .constants import ALWAYS_SKIP_DIRS
-        # Hardcoded defaults that should never be scanned
-        self.default_ignores = list(ALWAYS_SKIP_DIRS)
-        
         self.spec = self._build_spec()
-        
-    def _build_spec(self) -> pathspec.PathSpec:
-        """Reads .gitignore and .contextlyignore and merges with defaults"""
+        self._local_spec = lru_cache(maxsize=4096)(self._build_spec)
+        self._parent_ignored = lru_cache(maxsize=4096)(self._directory_ignored)
+
+    def _build_spec(self, directory: Path = Path(".")) -> GitIgnoreSpec:
         patterns = []
-        # Security critical ignores are now handled directly in is_ignored for stronger enforcement
-        
-        if not self.no_default_excludes:
-            patterns.extend(self.default_ignores)
-        
-        def _read_patterns_with_fallback(filepath: Path) -> list:
-            if not filepath.exists():
-                return []
-            
-            from ..core.diagnostics import DiagnosticsContext
-            for enc in ("utf-8", "utf-16", "latin-1"):
-                try:
-                    with open(filepath, "r", encoding=enc) as f:
-                        return f.readlines()
-                except UnicodeDecodeError:
+        if directory == Path(".") and not self.no_default_excludes:
+            patterns.extend(GitWildMatchPattern(name + "/") for name in sorted(ALWAYS_SKIP_DIRS))
+            patterns.extend(map(GitWildMatchPattern, ("*.egg-info", "/PROJECT_CONTEXT.md")))
+
+        for filename in (".gitignore", ".contextlyignore"):
+            path = self.root_dir / directory / filename
+            try:
+                if not path.is_file():
                     continue
-                except OSError as e:
-                    DiagnosticsContext().add_warning("IgnoreEngine", f"Failed to read {filepath.name}: {str(e)}")
-                    return []
-                    
-            DiagnosticsContext().add_warning("IgnoreEngine", f"Failed to decode {filepath.name} using any supported encoding.")
-            return []
+                source = resolve_source_file(path, self.root_dir)
+                with open(source, "rb") as file:
+                    data = file.read()
+                if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+                    lines = data.decode("utf-16").splitlines()
+                else:
+                    try:
+                        lines = data.decode("utf-8-sig").splitlines()
+                    except UnicodeDecodeError:
+                        lines = data.decode("latin-1").splitlines()
+            except (OSError, UnicodeError, ValidationError) as error:
+                DiagnosticsContext().add_warning("IgnoreEngine", f"Could not read {path}: {error}")
+                continue
+            for line in lines:
+                try:
+                    patterns.append(GitWildMatchPattern(line))
+                except ValueError as error:
+                    DiagnosticsContext().add_warning("IgnoreEngine", f"Invalid rule in {path}: {error}")
+        return GitIgnoreSpec(patterns)
 
-        # Read .gitignore
-        patterns.extend(_read_patterns_with_fallback(self.root_dir / ".gitignore"))
-        
-        # Read .contextlyignore
-        patterns.extend(_read_patterns_with_fallback(self.root_dir / ".contextlyignore"))
-                
-        # Filter empty lines and comments
-        patterns = [p.strip() for p in patterns if p.strip() and not p.strip().startswith("#")]
-        
-        # Use the modern 'gitignore' identifier to fix deprecation warnings
-        return pathspec.PathSpec.from_lines('gitignore', patterns)
-        
-    @functools.lru_cache(maxsize=10240)
+    def _matches(self, relative: Path, is_directory: bool) -> bool:
+        suffix = "/" if is_directory else ""
+        ignored = bool(self.spec.check_file(relative.as_posix() + suffix).include)
+        for parent in reversed(relative.parents):
+            if parent == Path("."):
+                continue
+            local_path = relative.relative_to(parent).as_posix() + suffix
+            match = self._local_spec(parent).check_file(local_path)
+            if match.include is not None:
+                ignored = match.include
+        return ignored
+
+    def _directory_ignored(self, relative: Path) -> bool:
+        if relative == Path("."):
+            return False
+        return self._parent_ignored(relative.parent) or self._matches(relative, is_directory=True)
+
     def is_ignored(self, path: Path) -> bool:
-        """
-        Checks if a file or directory path is ignored.
-        """
-        # Security Check: Never allow secrets, credentials or .git state to be scanned.
-        # This operates on exact names, prefixes and extensions rather than ambiguous substrings.
-        name_lower = path.name.lower()
-        parts_lower = {p.lower() for p in path.parts}
-        
-        from .constants import is_security_critical_dir, is_security_critical_file
-        
-        if is_security_critical_dir(name_lower) or any(is_security_critical_dir(p) for p in parts_lower):
-            return True
-
-        if is_security_critical_file(name_lower):
-            return True
-
-        # Convert path to a relative POSIX string for matching (pathspec requires POSIX style)
+        """Check a path and its parent directories without following ignore-file links outside the project."""
         try:
             if path.is_absolute():
                 try:
-                    rel_path = path.relative_to(self.root_dir)
+                    relative = path.relative_to(self.root_dir)
                 except ValueError:
-                    # Fallback for paths that differ in symlinks/casing
-                    rel_path = path.resolve().relative_to(self.root_dir_resolved)
+                    relative = path.relative_to(self.root_dir_resolved)
             else:
-                rel_path = path
+                relative = path
         except ValueError:
-            # If path is not relative to root_dir, don't scan it
             return True
-            
-        str_path = rel_path.as_posix()
 
+        if relative == Path("."):
+            return False
+        if ".." in relative.parts or any(is_security_critical_dir(part) for part in relative.parts):
+            return True
+        if is_security_critical_file(relative.name):
+            return True
         try:
-            is_directory = path.is_dir()
+            is_directory = (self.root_dir / relative).is_dir()
         except OSError:
-            is_directory = True # Default to treating it as a directory to ensure directory-specific ignore rules can trigger
-
-        if is_directory and not str_path.endswith('/'):
-            str_path += '/'
-
-        return self.spec.match_file(str_path)
+            return True
+        if is_directory:
+            return self._parent_ignored(relative)
+        return self._parent_ignored(relative.parent) or self._matches(relative, is_directory=False)

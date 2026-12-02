@@ -1,5 +1,7 @@
-from .base import BaseGenerator
+import json
 import xml.etree.ElementTree as ET
+
+from .base import BaseGenerator
 
 class ClaudeGenerator(BaseGenerator):
     """Generates context using strict XML tags optimized for Anthropic Claude models."""
@@ -32,6 +34,9 @@ class ClaudeGenerator(BaseGenerator):
 
         architecture_map = ET.SubElement(root, "architecture_map")
         architecture_map.text = self._generate_tree()
+        overview = self._graph_overview()
+        if overview:
+            ET.SubElement(root, "dependency_graph_overview", format="json").text = json.dumps(overview, indent=2)
         
         stack_identity = ET.SubElement(root, "stack_identity")
         ET.SubElement(stack_identity, "primary_language").text = self.intelligence.language.primary

@@ -15,6 +15,7 @@ def test_export_cmd_not_analyzed(temp_repo):
 
 
 def test_export_cmd_success(temp_repo, monkeypatch):
+    monkeypatch.delenv("CI", raising=False)
     runner.invoke(app, ["init"])
     runner.invoke(app, ["analyze"])
     runner.invoke(app, ["pack", "src", "--name", "frontend"])
@@ -107,20 +108,17 @@ def test_export_cmd_write_error(temp_repo, monkeypatch):
     runner.invoke(app, ["analyze"])
     runner.invoke(app, ["pack", "src", "--name", "frontend"])
 
-    import builtins
-    original_open = builtins.open
-    def mock_open(*args, **kwargs):
-        if "export_frontend" in str(args[0]):
-            raise PermissionError("Access denied")
-        return original_open(*args, **kwargs)
+    def fail_write(*args, **kwargs):
+        raise PermissionError("Access denied")
 
-    monkeypatch.setattr(builtins, "open", mock_open)
+    monkeypatch.setattr("contextly.core.exporter.engine.atomic_write", fail_write)
     result = runner.invoke(app, ["export", "frontend"])
     assert result.exit_code == 1
     assert "Error writing export file" in result.stdout
 
 
 def test_export_cmd_clipboard_error(temp_repo, monkeypatch):
+    monkeypatch.delenv("CI", raising=False)
     runner.invoke(app, ["init"])
     runner.invoke(app, ["analyze"])
     runner.invoke(app, ["pack", "src"])

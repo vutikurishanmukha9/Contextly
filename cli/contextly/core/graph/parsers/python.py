@@ -1,10 +1,10 @@
 import ast
-import os
-import sys
-import contextlib
 from pathlib import Path
 from typing import List, Optional
-from .base import BaseASTParser, ParsedFileDTO, ExtractedEntity, EntityKind, EntityField, EntityMethod
+from .base import (
+    BaseASTParser, EntityField, EntityKind, EntityMethod, ExtractedEntity,
+    ImportBinding, ParsedFileDTO, SymbolOccurrence,
+)
 
 def _get_type_name(node: Optional[ast.AST]) -> Optional[str]:
     if node is None:
@@ -18,22 +18,39 @@ def _get_type_name(node: Optional[ast.AST]) -> Optional[str]:
             return None
     return None
 
-def _extract_called_entities(node: ast.AST) -> List[str]:
-    called = []
-    for child in ast.walk(node):
-        if isinstance(child, ast.Call):
-            if isinstance(child.func, ast.Name):
-                called.append(child.func.id)
-            elif isinstance(child.func, ast.Attribute):
-                if hasattr(ast, 'unparse'):
-                    try:
-                        called.append(ast.unparse(child.func))
-                    except Exception:
-                        called.append(child.func.attr)
-                else:
-                    called.append(child.func.attr)
-    return called
+def _calls_in_scope(node: ast.AST) -> List[SymbolOccurrence]:
+    calls = []
+    local_names = set()
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        args = node.args
+        local_names.update(arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs))
+        local_names.update(arg.arg for arg in (args.vararg, args.kwarg) if arg is not None)
 
+    stack = list(reversed(node.body))
+    while stack:
+        child = stack.pop()
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            if isinstance(node, ast.ClassDef) and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                calls.extend(_calls_in_scope(child))
+            elif hasattr(child, "name"):
+                local_names.add(child.name)
+            continue
+        if isinstance(child, (ast.Import, ast.ImportFrom)):
+            local_names.update(alias.asname or alias.name.split(".")[0] for alias in child.names)
+        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+            local_names.add(child.id)
+        if isinstance(child, ast.Call) and isinstance(child.func, (ast.Name, ast.Attribute)):
+            name = _get_type_name(child.func)
+            if name:
+                calls.append(SymbolOccurrence(
+                    name=name, start_line=child.lineno,
+                    end_line=child.end_lineno or child.lineno,
+                ))
+        stack.extend(reversed(list(ast.iter_child_nodes(child))))
+
+    for call in calls:
+        call.shadowed = call.shadowed or call.name.split(".")[0] in local_names
+    return calls
 
 
 class PythonASTParser(BaseASTParser):
@@ -54,7 +71,11 @@ class PythonASTParser(BaseASTParser):
             imports: List[str] = []
             
             # Helper to resolve relative imports to absolute repo paths
-            file_dir = os.path.dirname(os.path.abspath(os.path.join(root_dir, file_path)))
+            root = Path(root_dir).resolve()
+            file_dir = (root / file_path).parent
+            module_level = set(tree.body)
+            bindings = []
+            import_lines = {}
             
             explicit_all = None
             entities: List[ExtractedEntity] = []
@@ -89,7 +110,9 @@ class PythonASTParser(BaseASTParser):
                         name=node.name,
                         kind=EntityKind.CLASS,
                         purpose=ast.get_docstring(node),
-                        called_entities=list(set(_extract_called_entities(node)))
+                        start_line=min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)]),
+                        end_line=node.end_lineno,
+                        calls=_calls_in_scope(node)
                     )
                     for base in node.bases:
                         if isinstance(base, ast.Name):
@@ -135,6 +158,7 @@ class PythonASTParser(BaseASTParser):
                                 docstring=ast.get_docstring(child)
                             )
                             entity.methods.append(method)
+                    entity.called_entities = sorted({call.name for call in entity.calls})
                     entities.append(entity)
                     
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -158,56 +182,58 @@ class PythonASTParser(BaseASTParser):
                         inputs=inputs,
                         outputs=_get_type_name(node.returns),
                         decorators=func_decs,
-                        called_entities=list(set(_extract_called_entities(node)))
+                        start_line=min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)]),
+                        end_line=node.end_lineno,
+                        calls=_calls_in_scope(node)
                     )
+                    entity.called_entities = sorted({call.name for call in entity.calls})
                     entities.append(entity)
                         
             if explicit_all is not None:
                 exports = explicit_all
 
             for node in ast.walk(tree):
-                # Extract Standard Imports
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         imports.append(alias.name)
-                        
-                # Extract From Imports (and resolve relative)
+                        import_lines.setdefault(alias.name, node.lineno)
+                        if node in module_level:
+                            local = alias.asname or alias.name.split(".")[0]
+                            module = alias.name if alias.asname else local
+                            bindings.append(ImportBinding(local_name=local, module=module, line=node.lineno))
                 elif isinstance(node, ast.ImportFrom):
-                    level = node.level
-                    base_module = node.module or ""
-                    
-                    if level > 0:
-                        # Resolve relative import (. = level 1, .. = level 2)
-                        current_path = Path(file_dir)
-                        for _ in range(level - 1):
-                            current_path = current_path.parent
-                            
-                        # If we have a base_module (e.g. from .utils import x)
-                        if base_module:
-                            resolved = current_path / base_module.replace(".", "/")
-                            try:
-                                rel_to_root = str(resolved.resolve().relative_to(Path(root_dir).resolve())).replace("\\", "/")
-                                imports.append(rel_to_root)
-                            except ValueError:
-                                imports.append(base_module)
+                    module = node.module or ""
+                    if node.level:
+                        directory = file_dir
+                        for _ in range(node.level - 1):
+                            directory = directory.parent
+                        if directory.is_relative_to(root):
+                            module = (directory / module.replace(".", "/")).relative_to(root).as_posix()
+                            if "/" not in module and module != ".":
+                                module = "./" + module
+                    for alias in node.names:
+                        if not node.module and module:
+                            target = (Path(module) / alias.name).as_posix()
+                            imports.append(target)
+                            import_lines.setdefault(target, node.lineno)
                         else:
-                            # e.g. from . import utils
-                            for alias in node.names:
-                                resolved = current_path / alias.name
-                                try:
-                                    rel_to_root = str(resolved.resolve().relative_to(Path(root_dir).resolve())).replace("\\", "/")
-                                    imports.append(rel_to_root)
-                                except ValueError:
-                                    imports.append(alias.name)
-                    else:
-                        imports.append(base_module)
+                            imports.append(module.removeprefix("./"))
+                            import_lines.setdefault(module.removeprefix("./"), node.lineno)
+                        if node in module_level and alias.name != "*":
+                            bindings.append(ImportBinding(
+                                local_name=alias.asname or alias.name, module=module or ".",
+                                imported_name=alias.name, line=node.lineno,
+                            ))
 
             # Deduplicate
             return ParsedFileDTO(
                 file_path=file_path,
-                exports=list(set(exports)),
-                imports=list(set(imports)),
-                entities=entities
+                exports=list(dict.fromkeys(exports)),
+                imports=sorted(set(imports)),
+                entities=entities,
+                import_bindings=bindings,
+                import_lines=import_lines,
+                binding_metadata=True,
             )
             
         except SyntaxError as e:

@@ -24,9 +24,12 @@ def export_cmd(
     engine = ExporterEngine(root_dir)
     
     try:
-        export_path, clipboard_success = engine.export(pack_name, copy_to_clipboard=not no_clipboard)
+        export_path, clipboard_success = engine.export(pack_name, copy_to_clipboard=not (no_clipboard or env))
     except ContextlyError as e:
-        console.print(f"[bold red]Error:[/bold red] {e}")
+        if env:
+            typer.echo(f"Error: {e}", err=True)
+        else:
+            console.print(f"[bold red]Error:[/bold red] {e}")
         raise typer.Exit(code=1)
         
     if env:

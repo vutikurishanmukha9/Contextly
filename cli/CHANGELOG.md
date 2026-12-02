@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### [1.1.2] - Unreleased
+
+#### Added
+
+- Build change-aware, symbol-level packs with `--diff-base`, full-prompt budgets, and a source selection manifest.
+- Record source ranges and resolve Python and TypeScript calls through local import bindings and re-exports.
+- Trace `impact path::symbol` with dependency chains and source locations in JSON.
+- Reuse unchanged parses in a local SQLite index and publish the graph and architecture document together.
+- Compare file-level and focused pack evidence at equal budgets using reproducible Python and TypeScript Git fixtures.
+- Add `pack --stdout` for clipboard-free prompt output in scripts and terminals.
+- Include import hubs, likely entry points, domains, and the analysis scope in generated project context.
+- Recognize modern JavaScript and TypeScript module extensions, and track re-exports and literal dynamic imports.
+
+#### Fixed
+
+- Pack repositories offline with a cached tokenizer or a labeled local estimate. Apply token limits to the generated Markdown, including headers and any exclusion list that fits.
+- Publish complete pack and export files, preserve existing packs on name collisions, and keep active temporary files during cleanup.
+- Keep single JSON documents on stdout and emit only the shell assignment for `pack --env`. Apply the same clipboard policy to modern commands and legacy aliases.
+- Keep repository reads within the workspace during AST parsing, packing, and inspection. Escape embedded context delimiters in both layers of a fused export.
+- Respect target directories in diagnostic modes and include the results already visited when a large impact graph hits the traversal cap.
+- Detect frameworks from actual dependency manifests in monorepos and reject falsy non-mapping memory data as corrupt.
+- Replace the vulnerable file-locking dependency, avoid legacy tokenizer HTTP dependencies on Python 3.9, and refresh the frontend dependency tree.
+- Fix long result paths on Windows and include the frontend's shared styling helper in clean checkouts.
+- Honor scoped ignore files, preserve task rank across pack domains, and avoid including generated project context twice by default.
+- Resolve TypeScript aliases from the importing package, preserve Unicode AST text, and resolve dotted Python module imports in the graph.
+- Lock memory deletions and clears across the entire update, and apply `analyze --inspect --top` to the text report.
+- Report module coupling for resolved cross-module calls in `analyze --stats`.
+
+#### Changed
+
+- Declare Python 3.9–3.12, the range supported by the bundled Tree-sitter dependency.
+- Include the existing EULA in both distributions and verify the release tag, metadata, and installed wheel before PyPI publishing.
+
 ### [1.1.1] - 2026-09-18
 
 #### Added

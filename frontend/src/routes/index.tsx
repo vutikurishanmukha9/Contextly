@@ -27,16 +27,6 @@ export function Landing() {
       <main>
         {/* Hero Section */}
         <section className="relative px-6 pt-12 pb-16 md:pt-16 md:pb-20 max-w-5xl mx-auto text-center">
-          <div className="inline-flex items-center gap-2 rounded-full border border-black/10 bg-white px-3 py-1 mb-6 shadow-sm">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500"></span>
-            </span>
-            <span className="text-xs font-medium text-black/70 tracking-wide">
-              v1.1.1 now available
-            </span>
-          </div>
-
           <h1 className="text-5xl md:text-7xl font-extrabold tracking-tight text-balance leading-tight">
             The CLI for <br className="hidden md:block" /> LLM Context.
           </h1>
@@ -52,11 +42,13 @@ export function Landing() {
                 $ pip install contextly
               </code>
               <button
+                type="button"
+                aria-label="Copy install command"
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText("pip install contextly");
                     toast.success("Copied to clipboard!");
-                  } catch (err) {
+                  } catch {
                     toast.error("Failed to copy command");
                   }
                 }}
@@ -279,11 +271,11 @@ Build Tool
     name: "pack",
     shortDesc: "Bundles a directory into an LLM-ready Context Pack.",
     fullDesc:
-      "The core engine command. It fuses the graph intelligence, unwritten rules, and AST-compressed source code into a single, highly optimized token-efficient payload.",
+      "Builds a focused source pack. Use --stdout to print the prompt with available project context, or paste it from the clipboard.",
     generates: {
       file: ".contextly/packs/<name>.contextpack.md",
       content:
-        "A massive, perfectly formatted markdown file containing your structured codebase, ready to be attached to ChatGPT, Claude, or any LLM.",
+        "A Markdown file containing structural summaries or source code from the selected files.",
     },
     usage: '$ contextly pack --task "authentication flow"',
     output: `[OK] Context Pack 'authentication_flow' created!
@@ -296,19 +288,19 @@ Build Tool
   },
   {
     name: "inspect",
-    shortDesc: "Analyzes repository complexity and token consumption.",
+    shortDesc: "Lists the largest files in the repository.",
     fullDesc:
       "Provides visibility into large files and potential token-heavy directories that may negatively impact AI context quality.",
     generates: {
       file: "Terminal (stdout)",
-      content: "Outputs the token hogs and complexity metrics directly to the terminal.",
+      content: "Shows each large file's path and size.",
     },
-    usage: "$ contextly inspect",
+    usage: "$ contextly analyze --inspect",
     output: `START
 
 [OK] Inspection complete!
 
-               Top 5 Largest Files (Potential Token Hogs)                
+                        Top 5 Largest Files
 +-----------------------------------------------------------------------+
 | Size (KB) | File Path                                                 |
 +-----------------------------------------------------------------------+`,

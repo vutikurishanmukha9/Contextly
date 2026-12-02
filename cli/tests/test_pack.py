@@ -78,10 +78,11 @@ def test_pack_cmd_binary_file(temp_repo):
     assert result.exit_code == 0
 
 
-def test_pack_cmd_massive(temp_repo):
+def test_pack_cmd_massive(temp_repo, monkeypatch):
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", "")
     runner.invoke(app, ["init"])
-    (temp_repo / "src" / "massive.txt").write_text("a " * 150000)
-    result = runner.invoke(app, ["pack", "src", "--raw"])
+    (temp_repo / "src" / "massive.txt").write_text("a " * 180000)
+    result = runner.invoke(app, ["pack", "src", "--raw", "--force", "--no-clipboard"])
     assert result.exit_code == 0
     assert "This pack is massive" in result.stdout
 

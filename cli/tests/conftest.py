@@ -1,12 +1,15 @@
 import pytest
 import tempfile
 import json
+from inspect import signature
 from pathlib import Path
 from typer.testing import CliRunner
 
 from contextly.main import app
 
 runner = CliRunner()
+stream_options = {"mix_stderr": False} if "mix_stderr" in signature(CliRunner).parameters else {}
+stream_runner = CliRunner(**stream_options)
 
 
 @pytest.fixture
