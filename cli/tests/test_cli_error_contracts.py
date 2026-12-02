@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -222,12 +223,14 @@ def test_impact_explain_preserves_export_if_clipboard_fails(initialized_repo, mo
     assert export.read_text(encoding="utf-8") == "Generated context"
 
 
-def test_cli_transcript_redacts_credentials_and_caps_output(tmp_path, monkeypatch):
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_cli_transcript_redacts_credentials_and_caps_output(tmp_path, monkeypatch, platform):
     from contextly import main as entrypoint
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".contextly").mkdir()
-    monkeypatch.setattr("sys.argv", ["contextly", "probe", "--token", "fixture-secret", "--password=other-secret"])
+    args = ["contextly", "probe", "--token", "fixture-secret", "--password=other-secret"]
+    monkeypatch.setattr(entrypoint, "sys", SimpleNamespace(argv=args, platform=platform))
     monkeypatch.setattr(entrypoint, "app", lambda: None)
     monkeypatch.setattr(entrypoint.console, "export_text", lambda **kwargs: "x" * 52_000)
 

@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resolve TypeScript aliases from the importing package, preserve Unicode AST text, and resolve dotted Python module imports in the graph.
 - Lock memory deletions and clears across the entire update, and apply `analyze --inspect --top` to the text report.
 - Report module coupling for resolved cross-module calls in `analyze --stats`.
+- Save terminal transcripts after successful CLI commands on Linux and other POSIX systems.
 
 #### Changed
 

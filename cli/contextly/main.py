@@ -1,3 +1,4 @@
+import os
 import sys
 import typer
 from pathlib import Path
@@ -83,7 +84,6 @@ def main():
         # Write full traceback to a secure log file instead of exposing
         # internal paths and dependency versions to stdout/CI logs.
         import traceback
-        import os
         from datetime import datetime
         
         if sys.platform == "win32":
@@ -197,7 +197,6 @@ def main():
                         exports_dir = root_dir / ".contextly" / "exports"
                         exports_dir.mkdir(parents=True, exist_ok=True)
                         if sys.platform != "win32":
-                            import os
                             os.chmod(exports_dir, 0o700)
                             
                         save_command_result(cmd, args, text, root_dir)
